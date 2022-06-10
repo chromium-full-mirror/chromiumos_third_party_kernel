@@ -1198,8 +1198,8 @@ static int sof_control_load_bytes(struct snd_soc_component *scomp,
 	size_t priv_size = le32_to_cpu(control->priv.size);
 	int ret;
 
-	if (max_size < sizeof(struct sof_ipc_ctrl_data) ||
-	    max_size < sizeof(struct sof_abi_hdr)) {
+	if (max_size < sizeof(struct sof_ipc_ctrl_data) +
+	    sizeof(struct sof_abi_hdr)) {
 		ret = -EINVAL;
 		goto out;
 	}
