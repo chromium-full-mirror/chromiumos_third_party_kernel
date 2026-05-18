@@ -594,6 +594,7 @@ static void drm_dev_init_release(struct drm_device *dev, void *res)
 	mutex_destroy(&dev->master_mutex);
 	mutex_destroy(&dev->clientlist_mutex);
 	mutex_destroy(&dev->filelist_mutex);
+	mutex_destroy(&dev->gem_lru_mutex);
 	mutex_destroy(&dev->struct_mutex);
 	mutex_destroy(&dev->debugfs_mutex);
 	drm_legacy_destroy_members(dev);
@@ -640,6 +641,7 @@ static int drm_dev_init(struct drm_device *dev,
 
 	spin_lock_init(&dev->event_lock);
 	mutex_init(&dev->struct_mutex);
+	mutex_init(&dev->gem_lru_mutex);
 	mutex_init(&dev->filelist_mutex);
 	mutex_init(&dev->clientlist_mutex);
 	mutex_init(&dev->master_mutex);
