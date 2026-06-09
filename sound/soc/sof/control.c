@@ -274,10 +274,11 @@ int snd_sof_bytes_get(struct snd_kcontrol *kcontrol,
 	}
 
 	/* be->max has been verified to be >= sizeof(struct sof_abi_hdr) */
-	if (data->size > be->max - sizeof(*data)) {
+	if (data->size > be->max - sizeof(*cdata) - sizeof(*data)) {
 		dev_err_ratelimited(scomp->dev,
 				    "error: %u bytes of control data is invalid, max is %zu\n",
-				    data->size, be->max - sizeof(*data));
+				    data->size,
+				    be->max - sizeof(*cdata) - sizeof(*data));
 		return -EINVAL;
 	}
 
@@ -298,6 +299,8 @@ int snd_sof_bytes_put(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *scomp = scontrol->scomp;
 	struct sof_ipc_ctrl_data *cdata = scontrol->control_data;
 	struct sof_abi_hdr *data = cdata->data;
+	const struct sof_abi_hdr *new_hdr =
+		(const struct sof_abi_hdr *)ucontrol->value.bytes.data;
 	size_t size;
 
 	if (be->max > sizeof(ucontrol->value.bytes.data)) {
@@ -307,15 +310,17 @@ int snd_sof_bytes_put(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 	}
 
-	/* be->max has been verified to be >= sizeof(struct sof_abi_hdr) */
-	if (data->size > be->max - sizeof(*data)) {
+	/* Validate the new data's size, not the old one */
+	if (new_hdr->size > be->max - sizeof(*cdata) - sizeof(*new_hdr)) {
 		dev_err_ratelimited(scomp->dev,
 				    "error: data size too big %u bytes max is %zu\n",
-				    data->size, be->max - sizeof(*data));
+				    new_hdr->size,
+				    be->max - sizeof(*cdata) -
+				    sizeof(*new_hdr));
 		return -EINVAL;
 	}
 
-	size = data->size + sizeof(*data);
+	size = new_hdr->size + sizeof(*new_hdr);
 
 	/* copy from kcontrol */
 	memcpy(data, ucontrol->value.bytes.data, size);
