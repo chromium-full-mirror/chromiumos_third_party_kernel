@@ -337,6 +337,7 @@ int snd_sof_bytes_ext_put(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *scomp = scontrol->scomp;
 	struct sof_ipc_ctrl_data *cdata = scontrol->control_data;
 	struct snd_ctl_tlv header;
+	struct sof_abi_hdr *tmp_data;
 	const struct snd_ctl_tlv __user *tlvd =
 		(const struct snd_ctl_tlv __user *)binary_data;
 
@@ -360,9 +361,17 @@ int snd_sof_bytes_ext_put(struct snd_kcontrol *kcontrol,
 	}
 
 	/* be->max is coming from topology */
-	if (header.length > be->max) {
-		dev_err_ratelimited(scomp->dev, "error: Bytes data size %d exceeds max %d.\n",
-				    header.length, be->max);
+	if (header.length > be->max - sizeof(*cdata)) {
+		dev_err_ratelimited(scomp->dev, "error: Bytes data size %u exceeds max %zu.\n",
+				    header.length, be->max - sizeof(*cdata));
+		return -EINVAL;
+	}
+
+	/* Ensure the data is large enough to contain the ABI header */
+	if (header.length < sizeof(struct sof_abi_hdr)) {
+		dev_err_ratelimited(scomp->dev,
+				    "error: Bytes data size %u less than ABI header %zu.\n",
+				    header.length, sizeof(struct sof_abi_hdr));
 		return -EINVAL;
 	}
 
@@ -374,33 +383,41 @@ int snd_sof_bytes_ext_put(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 	}
 
-	if (copy_from_user(cdata->data, tlvd->tlv, header.length))
-		return -EFAULT;
+	tmp_data = memdup_user(tlvd->tlv, header.length);
+	if (IS_ERR(tmp_data))
+		return PTR_ERR(tmp_data);
 
-	if (cdata->data->magic != SOF_ABI_MAGIC) {
+	if (tmp_data->magic != SOF_ABI_MAGIC) {
 		dev_err_ratelimited(scomp->dev,
 				    "error: Wrong ABI magic 0x%08x.\n",
-				    cdata->data->magic);
-		return -EINVAL;
+				    tmp_data->magic);
+		goto err;
 	}
 
-	if (SOF_ABI_VERSION_INCOMPATIBLE(SOF_ABI_VERSION, cdata->data->abi)) {
+	if (SOF_ABI_VERSION_INCOMPATIBLE(SOF_ABI_VERSION, tmp_data->abi)) {
 		dev_err_ratelimited(scomp->dev, "error: Incompatible ABI version 0x%08x.\n",
-				    cdata->data->abi);
-		return -EINVAL;
+				    tmp_data->abi);
+		goto err;
 	}
 
 	/* be->max has been verified to be >= sizeof(struct sof_abi_hdr) */
-	if (cdata->data->size > be->max - sizeof(struct sof_abi_hdr)) {
+	if (tmp_data->size > be->max - sizeof(*cdata) - sizeof(struct sof_abi_hdr)) {
 		dev_err_ratelimited(scomp->dev, "error: Mismatch in ABI data size (truncated?).\n");
-		return -EINVAL;
+		goto err;
 	}
+
+	memcpy(cdata->data, tmp_data, header.length);
+	kfree(tmp_data);
 
 	/* notify DSP of byte control updates */
 	if (pm_runtime_active(scomp->dev))
 		snd_sof_ipc_set_get_comp_data(scontrol, true);
 
 	return 0;
+
+err:
+	kfree(tmp_data);
+	return -EINVAL;
 }
 
 int snd_sof_bytes_ext_volatile_get(struct snd_kcontrol *kcontrol, unsigned int __user *binary_data,
@@ -440,10 +457,10 @@ int snd_sof_bytes_ext_volatile_get(struct snd_kcontrol *kcontrol, unsigned int _
 		goto out;
 
 	/* check data size doesn't exceed max coming from topology */
-	if (cdata->data->size > be->max - sizeof(struct sof_abi_hdr)) {
-		dev_err_ratelimited(scomp->dev, "error: user data size %d exceeds max size %zu.\n",
+	if (cdata->data->size > be->max - sizeof(*cdata) - sizeof(struct sof_abi_hdr)) {
+		dev_err_ratelimited(scomp->dev, "error: user data size %u exceeds max size %zu.\n",
 				    cdata->data->size,
-				    be->max - sizeof(struct sof_abi_hdr));
+				    be->max - sizeof(*cdata) - sizeof(struct sof_abi_hdr));
 		ret = -EINVAL;
 		goto out;
 	}
@@ -503,10 +520,10 @@ int snd_sof_bytes_ext_get(struct snd_kcontrol *kcontrol,
 	cdata->data->abi = SOF_ABI_VERSION;
 
 	/* check data size doesn't exceed max coming from topology */
-	if (cdata->data->size > be->max - sizeof(struct sof_abi_hdr)) {
-		dev_err_ratelimited(scomp->dev, "error: user data size %d exceeds max size %zu.\n",
+	if (cdata->data->size > be->max - sizeof(*cdata) - sizeof(struct sof_abi_hdr)) {
+		dev_err_ratelimited(scomp->dev, "error: user data size %u exceeds max size %zu.\n",
 				    cdata->data->size,
-				    be->max - sizeof(struct sof_abi_hdr));
+				    be->max - sizeof(*cdata) - sizeof(struct sof_abi_hdr));
 		return -EINVAL;
 	}
 
