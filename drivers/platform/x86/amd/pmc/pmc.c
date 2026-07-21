@@ -1131,10 +1131,17 @@ static int amd_pmc_probe(struct platform_device *pdev)
 
 	mutex_init(&dev->lock);
 
+	/*
+	 * STB is an optional debug facility (enable_stb); a failure to set it
+	 * up must not stop the rest of the driver - most importantly the s0i3
+	 * LPS0 handler - from working, so treat it as non-fatal.
+	 */
 	if (enable_stb && amd_pmc_is_stb_supported(dev)) {
 		err = amd_pmc_s2d_init(dev);
 		if (err)
-			goto err_pci_dev_put;
+			dev_warn(dev->dev,
+				 "STB initialization failed (%d), continuing without STB support\n",
+				 err);
 	}
 
 	platform_set_drvdata(pdev, dev);
