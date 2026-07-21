@@ -592,12 +592,14 @@ static void amd_pmc_dbgfs_register(struct amd_pmc_dev *dev)
 			    &amd_pmc_idlemask_fops);
 	/* Enable STB only when the module_param is set */
 	if (enable_stb) {
-		if (amd_pmc_is_stb_supported(dev))
-			debugfs_create_file("stb_read", 0644, dev->dbgfs_dir, dev,
-					    &amd_pmc_stb_debugfs_fops_v2);
-		else
+		if (amd_pmc_is_stb_supported(dev)) {
+			if (dev->stb_virt_addr)
+				debugfs_create_file("stb_read", 0644, dev->dbgfs_dir, dev,
+						    &amd_pmc_stb_debugfs_fops_v2);
+		} else {
 			debugfs_create_file("stb_read", 0644, dev->dbgfs_dir, dev,
 					    &amd_pmc_stb_debugfs_fops);
+		}
 	}
 }
 
