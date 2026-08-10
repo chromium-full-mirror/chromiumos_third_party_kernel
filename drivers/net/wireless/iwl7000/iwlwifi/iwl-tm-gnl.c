@@ -658,11 +658,13 @@ static int iwl_tm_gnl_cmd_execute(struct iwl_tm_gnl_cmd *cmd_data)
 	struct iwl_tm_gnl_dev *dev;
 	bool common_op = false;
 	int ret = 0;
+
 	mutex_lock(&dev_list_mtx);
 	dev = iwl_tm_gnl_get_dev(cmd_data->dev_name);
-	mutex_unlock(&dev_list_mtx);
-	if (!dev)
-		return -ENODEV;
+	if (!dev) {
+		ret = -ENODEV;
+		goto unlock;
+	}
 
 	IWL_DEBUG_INFO(dev->trans, "%s cmd=0x%X\n", __func__, cmd_data->cmd);
 	switch (cmd_data->cmd) {
@@ -748,7 +750,7 @@ static int iwl_tm_gnl_cmd_execute(struct iwl_tm_gnl_cmd *cmd_data)
 
 	if (ret) {
 		IWL_ERR(dev->trans, "%s Error=%d\n", __func__, ret);
-		return ret;
+		goto unlock;
 	}
 
 	if (!common_op)
@@ -760,6 +762,8 @@ static int iwl_tm_gnl_cmd_execute(struct iwl_tm_gnl_cmd *cmd_data)
 		IWL_ERR(dev->trans, "%s ret=%d\n", __func__, ret);
 	else
 		IWL_DEBUG_INFO(dev->trans, "%s ended Ok\n", __func__);
+unlock:
+	mutex_unlock(&dev_list_mtx);
 	return ret;
 }
 
@@ -837,9 +841,10 @@ static int iwl_tm_gnl_command_dump(struct iwl_tm_gnl_cmd *cmd_data)
 
 	mutex_lock(&dev_list_mtx);
 	dev = iwl_tm_gnl_get_dev(cmd_data->dev_name);
-	mutex_unlock(&dev_list_mtx);
-	if (!dev)
-		return -ENODEV;
+	if (!dev) {
+		ret = -ENODEV;
+		goto unlock;
+	}
 
 	switch (cmd_data->cmd) {
 
@@ -854,9 +859,12 @@ static int iwl_tm_gnl_command_dump(struct iwl_tm_gnl_cmd *cmd_data)
 		break;
 
 	default:
-		return -EOPNOTSUPP;
+		ret = -EOPNOTSUPP;
+		break;
 	}
 
+unlock:
+	mutex_unlock(&dev_list_mtx);
 	return ret;
 }
 
