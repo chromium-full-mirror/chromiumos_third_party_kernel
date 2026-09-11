@@ -479,36 +479,52 @@ uint32_t mvpu25_get_avail_hash_id(uint32_t session_id)
 
 void mvpu25_clear_hash(uint32_t session_id, uint32_t hash_id)
 {
+	struct mvpu_hash_pool *pool = hash_pool[session_id];
+
 	// clear old hash settings
-	if (hash_pool[session_id]->hash_list[hash_id] != 0) {
-		hash_pool[session_id]->buf_num[hash_id] = 0;
-		hash_pool[session_id]->rp_num[hash_id] = 0;
-		hash_pool[session_id]->hash_list[hash_id] = 0;
+	if (pool->hash_list[hash_id] != 0) {
+		pool->buf_num[hash_id] = 0;
+		pool->rp_num[hash_id] = 0;
+		pool->hash_list[hash_id] = 0;
 
-		dma_buf_unmap_attachment(hash_pool[session_id]->attach[hash_id],
-								hash_pool[session_id]->sgt[hash_id],
-								DMA_BIDIRECTIONAL);
+		if (!IS_ERR_OR_NULL(pool->sgt[hash_id]))
+			dma_buf_unmap_attachment(pool->attach[hash_id],
+						 pool->sgt[hash_id],
+						 DMA_BIDIRECTIONAL);
+		pool->sgt[hash_id] = NULL;
 
-		dma_buf_detach(hash_pool[session_id]->hash_dma_buf[hash_id],
-						hash_pool[session_id]->attach[hash_id]);
+		if (!IS_ERR_OR_NULL(pool->attach[hash_id]))
+			dma_buf_detach(pool->hash_dma_buf[hash_id],
+				       pool->attach[hash_id]);
+		pool->attach[hash_id] = NULL;
 
-		dma_buf_put(hash_pool[session_id]->hash_dma_buf[hash_id]);
+		if (!IS_ERR_OR_NULL(pool->hash_dma_buf[hash_id]))
+			dma_buf_put(pool->hash_dma_buf[hash_id]);
+		pool->hash_dma_buf[hash_id] = NULL;
 
-		hash_pool[session_id]->hash_base_iova[hash_id] = 0;
-		hash_pool[session_id]->hash_pool_size[hash_id] = 0;
+		pool->hash_base_iova[hash_id] = 0;
+		pool->hash_pool_size[hash_id] = 0;
 
-		kfree(hash_pool[session_id]->sec_chk_addr[hash_id]);
+		kfree(pool->sec_chk_addr[hash_id]);
+		pool->sec_chk_addr[hash_id] = NULL;
 
 #ifdef FULL_RP_INFO
-		kfree(hash_pool[session_id]->target_buf_old_base[hash_id]);
-		kfree(hash_pool[session_id]->target_buf_old_offset[hash_id]);
-		kfree(hash_pool[session_id]->target_buf_new_base[hash_id]);
-		kfree(hash_pool[session_id]->target_buf_new_offset[hash_id]);
-		kfree(hash_pool[session_id]->target_buf_old_map[hash_id]);
-		kfree(hash_pool[session_id]->target_buf_new_map[hash_id]);
+		kfree(pool->target_buf_old_base[hash_id]);
+		pool->target_buf_old_base[hash_id] = NULL;
+		kfree(pool->target_buf_old_offset[hash_id]);
+		pool->target_buf_old_offset[hash_id] = NULL;
+		kfree(pool->target_buf_new_base[hash_id]);
+		pool->target_buf_new_base[hash_id] = NULL;
+		kfree(pool->target_buf_new_offset[hash_id]);
+		pool->target_buf_new_offset[hash_id] = NULL;
+		kfree(pool->target_buf_old_map[hash_id]);
+		pool->target_buf_old_map[hash_id] = NULL;
+		kfree(pool->target_buf_new_map[hash_id]);
+		pool->target_buf_new_map[hash_id] = NULL;
 #endif
 
-		kfree(hash_pool[session_id]->hash_offset[hash_id]);
+		kfree(pool->hash_offset[hash_id]);
+		pool->hash_offset[hash_id] = NULL;
 
 		if (mvpu_loglvl_sec >= APUSYS_MVPU_LOG_DBG)
 			pr_info("[MVPU][Sec] Clear hash_id[%d] settings\n",
@@ -635,9 +651,7 @@ int mvpu25_update_hash_pool(void *session,
 		DMA_BIDIRECTIONAL);
 
 	if (IS_ERR(hash_pool[session_id]->sgt[hash_id])) {
-		pr_info("[MVPU][Sec] map failed, detach and return\n");
-		dma_buf_detach(hash_pool[session_id]->hash_dma_buf[hash_id],
-						hash_pool[session_id]->attach[hash_id]);
+		pr_info("[MVPU][Sec] map failed, return\n");
 		return PTR_ERR(hash_pool[session_id]->sgt[hash_id]);
 	}
 
