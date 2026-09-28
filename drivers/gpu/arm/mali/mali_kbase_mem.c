@@ -4036,11 +4036,26 @@ static size_t kbase_mem_jit_trim_pages(struct kbase_context *kctx,
 }
 #endif /* MALI_JIT_PRESSURE_LIMIT_BASE */
 
+static void kbase_jit_reuse_restore_pool_state_locked(struct kbase_context *kctx,
+						      struct kbase_va_region *reg)
+{
+	lockdep_assert_held(&kctx->reg_lock);
+
+	kbase_mem_evictable_mark_reclaim(reg->gpu_alloc);
+	reg->flags |= KBASE_REG_DONT_NEED;
+	reg->flags &= ~KBASE_REG_ACTIVE_JIT_ALLOC;
+	kbase_mem_shrink_cpu_mapping(kctx, reg, 0, reg->gpu_alloc->nents);
+
+	if (kbase_is_page_migration_enabled())
+		kbase_set_phy_alloc_page_status(kctx, reg->gpu_alloc, NOT_MOVABLE);
+}
+
 static int kbase_jit_grow(struct kbase_context *kctx,
 			  const struct base_jit_alloc_info *info,
 			  struct kbase_va_region *reg,
 			  struct kbase_sub_alloc **prealloc_sas,
-			  enum kbase_caller_mmu_sync_info mmu_sync_info)
+			  enum kbase_caller_mmu_sync_info mmu_sync_info,
+			  bool *reclaim_state_changed)
 {
 	size_t delta;
 	size_t pages_required;
@@ -4049,6 +4064,8 @@ static int kbase_jit_grow(struct kbase_context *kctx,
 	int ret = -ENOMEM;
 	struct tagged_addr *gpu_pages;
 
+	*reclaim_state_changed = false;
+
 	if (info->commit_pages > reg->nr_pages) {
 		/* Attempted to grow larger than maximum size */
 		return -EINVAL;
@@ -4056,9 +4073,17 @@ static int kbase_jit_grow(struct kbase_context *kctx,
 
 	lockdep_assert_held(&kctx->reg_lock);
 
-	/* Make the physical backing no longer reclaimable */
+	/* Make the physical backing no longer reclaimable. The unmake operation
+	 * changes the reclaim state even if restoring evicted backing fails.
+	 */
+	*reclaim_state_changed = true;
 	if (!kbase_mem_evictable_unmake(reg->gpu_alloc))
 		goto update_failed;
+
+	/* Mark the reused region active before kbase_jit_grow() can drop
+	 * kctx->reg_lock, so shrinkable-region checks continue to reject it.
+	 */
+	reg->flags |= KBASE_REG_ACTIVE_JIT_ALLOC;
 
 	if (reg->gpu_alloc->nents >= info->commit_pages)
 		goto done;
@@ -4142,12 +4167,15 @@ static int kbase_jit_grow(struct kbase_context *kctx,
 
 	ret = kbase_mem_grow_gpu_mapping(kctx, reg, info->commit_pages,
 					 old_size, mmu_sync_info);
-	/*
-	 * The grow failed so put the allocation back in the
-	 * pool and return failure.
+	/* Roll back the pages added above so the backed size still matches the
+	 * GPU mapping. The caller restores the region to the JIT pool.
 	 */
-	if (ret)
+	if (ret) {
+		if (reg->cpu_alloc != reg->gpu_alloc)
+			kbase_free_phy_pages_helper(reg->cpu_alloc, delta);
+		kbase_free_phy_pages_helper(reg->gpu_alloc, delta);
 		goto update_failed;
+	}
 
 done:
 	ret = 0;
@@ -4401,6 +4429,7 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 		size_t needed_pages = 0;
 #endif /* MALI_JIT_PRESSURE_LIMIT_BASE */
 		int ret;
+		bool reclaim_state_changed;
 
 		/*
 		 * Remove the found region from the pool and add it to the
@@ -4454,14 +4483,12 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 		 * re-evaluated if more code is added here in future.
 		 */
 		ret = kbase_jit_grow(kctx, info, reg, prealloc_sas,
-				     mmu_sync_info);
+				     mmu_sync_info, &reclaim_state_changed);
 
 #if MALI_JIT_PRESSURE_LIMIT_BASE
 		if (!ignore_pressure_limit)
 			kbase_jit_done_phys_increase(kctx, needed_pages);
 #endif /* MALI_JIT_PRESSURE_LIMIT_BASE */
-
-		kbase_gpu_vm_unlock(kctx);
 
 		if (ret < 0) {
 			/*
@@ -4483,12 +4510,26 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 					KBASE_JIT_REPORT_ON_ALLOC_OR_FREE);
 			}
 #endif /* MALI_JIT_PRESSURE_LIMIT_BASE */
+			/* Restore reclaimable state before publishing the region back to
+			 * the JIT pool.
+			 */
+			if (reclaim_state_changed)
+				kbase_jit_reuse_restore_pool_state_locked(kctx, reg);
+
+			kbase_gpu_vm_unlock(kctx);
+
 			mutex_lock(&kctx->jit_evict_lock);
+			WARN_ON(!list_empty(&reg->gpu_alloc->evict_node));
+			list_add(&reg->gpu_alloc->evict_node, &kctx->evict_list);
+			if (reclaim_state_changed)
+				atomic_add(reg->gpu_alloc->nents, &kctx->evict_nents);
 			list_move(&reg->jit_node, &kctx->jit_pool_head);
 			mutex_unlock(&kctx->jit_evict_lock);
 			reg = NULL;
 			goto end;
 		} else {
+			kbase_gpu_vm_unlock(kctx);
+
 			/* A suitable JIT allocation existed on the evict list, so we need
 			 * to make sure that the NOT_MOVABLE property is cleared.
 			 */
@@ -4556,12 +4597,12 @@ struct kbase_va_region *kbase_jit_allocate(struct kbase_context *kctx,
 		}
 	}
 
-	/* Similarly to tiler heap init, there is a short window of time
-	 * where the (either recycled or newly allocated, in our case) region has
-	 * "no user free" count incremented but is still missing the DONT_NEED flag, and
-	 * doesn't yet have the ACTIVE_JIT_ALLOC flag either. Temporarily leaking the
-	 * allocation is the least bad option that doesn't lead to a security issue down the
-	 * line (it will eventually be cleaned up during context termination).
+	/* Similarly to tiler heap init, a newly allocated region briefly has its
+	 * "no user free" count incremented while neither KBASE_REG_DONT_NEED nor
+	 * KBASE_REG_ACTIVE_JIT_ALLOC is set. Reused regions are marked active before
+	 * kbase_jit_grow() can drop kctx->reg_lock. Temporarily leaking a new allocation
+	 * is the least bad option that doesn't lead to a security issue down the line
+	 * (it will eventually be cleaned up during context termination).
 	 *
 	 * We also need to call kbase_gpu_vm_lock regardless, as we're updating the region
 	 * flags.
