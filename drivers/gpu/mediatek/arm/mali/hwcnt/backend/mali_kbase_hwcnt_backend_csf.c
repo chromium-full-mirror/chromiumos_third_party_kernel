@@ -3097,6 +3097,16 @@ void kbase_hwcnt_backend_csf_on_before_mcu_cold_boot(struct kbase_hwcnt_backend_
 	/* Reset the internal variables to match the cold-booted FW state.*/
 	csf_info->pending_disable_req = false;
 
+	/*
+	 * Cold boot releases the MCU-off reference, but an existing backend
+	 * still has a reference to the ring buffer.
+	 */
+	if (csf_info->ring_buf_refcnt.incremented_on_mcu_off) {
+		csf_info->ring_buf_refcnt.incremented_on_mcu_off = false;
+		kbasep_hwcnt_backend_csf_ring_buf_refcnt_decrement_nolock(
+			csf_info, NULL, KBASEP_RING_BUF_FREE_DEFERRED);
+	}
+
 	if (kbasep_hwcnt_backend_csf_backend_exists(csf_info)) {
 		bool do_reenable = false;
 
@@ -3142,8 +3152,6 @@ void kbase_hwcnt_backend_csf_on_before_mcu_cold_boot(struct kbase_hwcnt_backend_
 		if (WARN_ON(backend_csf->info->ring_buf == NULL))
 			goto unlock;
 
-		/* Keep using the allocated ring buffer. Reset its refcount to 1. */
-		csf_info->ring_buf_refcnt = (struct kbasep_hwcnt_ring_buf_refcnt){ .val = 1 };
 		/* Zero all performance enable header to prepare for first enable
 		 * after a cold boot.
 		 */
@@ -3163,14 +3171,6 @@ void kbase_hwcnt_backend_csf_on_before_mcu_cold_boot(struct kbase_hwcnt_backend_
 				kbasep_hwcnt_backend_csf_handle_unrecoverable_error(backend_csf);
 				goto unlock;
 			}
-		}
-	} else {
-		csf_info->ring_buf_refcnt = (struct kbasep_hwcnt_ring_buf_refcnt){ 0 };
-		if (csf_info->ring_buf) {
-			/* It's safe to ignore ring buffer's refcounter because HWC is disabled
-			 * during the cold boot.
-			 */
-			kbasep_hwcnt_backend_csf_ring_buf_free_deferred(csf_info);
 		}
 	}
 
