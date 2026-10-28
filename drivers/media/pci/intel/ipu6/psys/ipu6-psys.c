@@ -179,6 +179,197 @@ static void ipu_psys_kcmd_free(struct ipu_psys_kcmd *kcmd)
 	kfree(kcmd);
 }
 
+/* Validate pg_manifest's program offset hops against its allocation size. */
+static bool ipu_psys_pg_manifest_is_valid(const struct ipu_fw_psys_pgm *manifest,
+					  size_t manifest_size)
+{
+	size_t offset;
+	const u8 *p;
+	unsigned int i;
+
+	if (manifest_size < sizeof(*manifest))
+		return false;
+
+	offset = manifest->program_manifest_offset;
+	p = (const u8 *)manifest + offset;
+
+	for (i = 0; i < manifest->program_count; i++) {
+		const struct ipu_fw_psys_program_manifest *pm =
+			(const struct ipu_fw_psys_program_manifest *)p;
+
+		/* Bound this entry against what remains; offset advances by
+		 * the previous entry's own size each iteration, so recheck here.
+		 */
+		if (offset > manifest_size - sizeof(*pm))
+			return false;
+
+		if (pm->program_extension_offset) {
+			size_t ext_off = pm->program_extension_offset;
+
+			if (ext_off > manifest_size - offset ||
+			    sizeof(struct ipu6_fw_psys_program_manifest_ext) >
+			    manifest_size - offset - ext_off)
+				return false;
+		}
+
+		/* pm->size must be >= sizeof(*pm) and fit in what remains. */
+		if (pm->size < sizeof(*pm) || pm->size > manifest_size - offset)
+			return false;
+
+		offset += pm->size;
+		p += pm->size;
+	}
+
+	return true;
+}
+
+/* An [start, end) byte range written/read during process-group ingestion. */
+struct ipu_psys_pg_range {
+	size_t start;
+	size_t end;
+};
+
+/* Reject a range that overlaps any range already recorded. */
+static bool ipu_psys_pg_range_add(struct ipu_psys_pg_range *ranges,
+				  unsigned int *n, size_t start, size_t len)
+{
+	unsigned int i;
+
+	for (i = 0; i < *n; i++) {
+		if (start < ranges[i].end && ranges[i].start < start + len)
+			return false;
+	}
+
+	ranges[*n].start = start;
+	ranges[*n].end = start + len;
+	(*n)++;
+
+	return true;
+}
+
+/* Validate pg's offset/table hops against its allocation size. */
+static bool ipu_psys_pg_is_valid(const struct ipu_fw_psys_process_group *pg,
+				 size_t pg_size)
+{
+	const u16 *process_offset_table, *terminal_offset_table;
+	struct ipu_psys_pg_range *ranges;
+	unsigned int n_ranges = 0, max_ranges;
+	size_t table_bytes;
+	unsigned int i;
+	bool valid = false;
+
+	if (pg_size < sizeof(*pg))
+		return false;
+
+	max_ranges = 2 + (unsigned int)pg->process_count * 2 +
+		    pg->terminal_count;
+	ranges = kcalloc(max_ranges, sizeof(*ranges), GFP_KERNEL);
+	if (!ranges)
+		return false;
+
+	if (pg->process_count) {
+		table_bytes = (size_t)pg->process_count * sizeof(u16);
+		if (table_bytes > pg_size - sizeof(*pg) ||
+		    pg->processes_offset < sizeof(*pg) ||
+		    pg->processes_offset > pg_size - table_bytes)
+			goto out;
+
+		if (!ipu_psys_pg_range_add(ranges, &n_ranges,
+					   pg->processes_offset, table_bytes))
+			goto out;
+
+		process_offset_table =
+			(const u16 *)((const u8 *)pg + pg->processes_offset);
+
+		for (i = 0; i < pg->process_count; i++) {
+			const struct ipu_fw_psys_process *process;
+			u16 off = process_offset_table[i];
+
+			if (off < sizeof(*pg) || off > pg_size - sizeof(*process))
+				goto out;
+
+			process = (const struct ipu_fw_psys_process *)
+				((const u8 *)pg + off);
+
+			/* parent_offset must resolve to exactly the start of pg. */
+			if ((long)off + process->parent_offset != 0)
+				goto out;
+
+			if (!ipu_psys_pg_range_add(ranges, &n_ranges, off,
+						   sizeof(*process)))
+				goto out;
+
+			if (process->process_extension_offset) {
+				u16 ext_off = process->process_extension_offset;
+				size_t abs_off;
+
+				if (ext_off > pg_size - off)
+					goto out;
+
+				abs_off = (size_t)off + ext_off;
+				if (sizeof(struct ipu6_fw_psys_process_ext) >
+				    pg_size - abs_off)
+					goto out;
+
+				if (!ipu_psys_pg_range_add(ranges, &n_ranges, abs_off,
+							   sizeof(struct ipu6_fw_psys_process_ext)))
+					goto out;
+			}
+		}
+	}
+
+	if (pg->terminal_count) {
+		table_bytes = (size_t)pg->terminal_count * sizeof(u16);
+		if (table_bytes > pg_size - sizeof(*pg) ||
+		    pg->terminals_offset < sizeof(*pg) ||
+		    pg->terminals_offset > pg_size - table_bytes)
+			goto out;
+
+		if (!ipu_psys_pg_range_add(ranges, &n_ranges,
+					   pg->terminals_offset, table_bytes))
+			goto out;
+
+		terminal_offset_table =
+			(const u16 *)((const u8 *)pg + pg->terminals_offset);
+
+		for (i = 0; i < pg->terminal_count; i++) {
+			const struct ipu_fw_psys_terminal *terminal;
+			u16 t_off = terminal_offset_table[i];
+			size_t term_size;
+
+			if (t_off < sizeof(*pg) || t_off > pg_size ||
+			    sizeof(*terminal) > pg_size - t_off)
+				goto out;
+
+			terminal = (const struct ipu_fw_psys_terminal *)
+				((const u8 *)pg + t_off);
+
+			/* Size by the terminal's own declared type, not the largest variant. */
+			switch (terminal->terminal_type) {
+			case IPU_FW_PSYS_TERMINAL_TYPE_DATA_IN:
+			case IPU_FW_PSYS_TERMINAL_TYPE_DATA_OUT:
+				term_size = sizeof(struct ipu_fw_psys_data_terminal);
+				break;
+			default:
+				term_size = sizeof(struct ipu_fw_psys_param_terminal);
+				break;
+			}
+
+			if (term_size > pg_size - t_off)
+				goto out;
+
+			if (!ipu_psys_pg_range_add(ranges, &n_ranges, t_off,
+						   term_size))
+				goto out;
+		}
+	}
+
+	valid = true;
+out:
+	kfree(ranges);
+	return valid;
+}
+
 static struct ipu_psys_kcmd *ipu_psys_copy_cmd(struct ipu_psys_command *cmd,
 					       struct ipu_psys_fh *fh)
 {
@@ -232,6 +423,11 @@ static struct ipu_psys_kcmd *ipu_psys_copy_cmd(struct ipu_psys_command *cmd,
 
 	memcpy(kcmd->kpg->pg, kcmd->pg_user, kcmd->kpg->pg_size);
 
+	if (!ipu_psys_pg_is_valid(kcmd->kpg->pg, kcmd->kpg->pg_size)) {
+		dev_err(dev, "invalid process group offsets\n");
+		goto error;
+	}
+
 	kcmd->pg_manifest = kzalloc(cmd->pg_manifest_size, GFP_KERNEL);
 	if (!kcmd->pg_manifest)
 		goto error;
@@ -240,6 +436,12 @@ static struct ipu_psys_kcmd *ipu_psys_copy_cmd(struct ipu_psys_command *cmd,
 			     cmd->pg_manifest_size);
 	if (ret)
 		goto error;
+
+	if (!ipu_psys_pg_manifest_is_valid(kcmd->pg_manifest,
+					   cmd->pg_manifest_size)) {
+		dev_err(dev, "invalid pg_manifest offsets\n");
+		goto error;
+	}
 
 	kcmd->pg_manifest_size = cmd->pg_manifest_size;
 
@@ -318,13 +520,7 @@ static struct ipu_psys_kcmd *ipu_psys_copy_cmd(struct ipu_psys_command *cmd,
 		if (!kcmd->kbufs[i] || !kcmd->kbufs[i]->sgt ||
 		    kcmd->kbufs[i]->len < kcmd->buffers[i].bytes_used)
 			goto error;
-		/*
-		 * data_offset is added to the buffer's IOVA at
-		 * ipu_psys_ppg_get_bufset() time with no bound of its own;
-		 * validate it here against the mapped buffer's own length so
-		 * it can never push the firmware's DMA target outside the
-		 * buffer the caller actually mapped.
-		 */
+		/* Bound data_offset by the mapped buffer's own length, not just bytes_used. */
 		if (kcmd->kbufs[i]->len < kcmd->buffers[i].data_offset ||
 		    kcmd->kbufs[i]->len - kcmd->buffers[i].data_offset <
 		    kcmd->buffers[i].bytes_used)
@@ -594,6 +790,8 @@ static int ipu_psys_kcmd_send_to_ppg_start(struct ipu_psys_kcmd *kcmd)
 		mutex_unlock(&psys->mutex);
 		return -ENOMEM;
 	}
+	/* kppg->queue_id is the cached copy; pg is shared DMA memory. */
+	kppg->queue_id = queue_id;
 
 	/*
 	 * set token as start cmd will immediately be followed by a
@@ -638,7 +836,6 @@ static int ipu_psys_kcmd_send_to_ppg(struct ipu_psys_kcmd *kcmd)
 	struct ipu_psys_ppg *kppg;
 	struct ipu_psys_resource_pool *rpr;
 	unsigned long flags;
-	u8 id;
 	bool resche = true;
 
 	rpr = &psys->res_pool_running;
@@ -664,8 +861,8 @@ static int ipu_psys_kcmd_send_to_ppg(struct ipu_psys_kcmd *kcmd)
 		mutex_lock(&kppg->mutex);
 		if (kppg->state == PPG_STATE_STOPPED) {
 			dev_dbg(dev, "kppg 0x%p  stopped!\n", kppg);
-			id = ipu_fw_psys_ppg_get_base_queue_id(kcmd);
-			ipu_psys_free_cmd_queue_res(rpr, id);
+			/* queue_id is driver-owned; pg is DMA-shared with firmware. */
+			ipu_psys_free_cmd_queue_res(rpr, kppg->queue_id);
 			ipu_psys_kcmd_complete(kppg, kcmd, 0);
 			pm_runtime_put(dev);
 			resche = false;
@@ -919,7 +1116,6 @@ int ipu_psys_fh_deinit(struct ipu_psys_fh *fh)
 	struct ipu_psys_scheduler *sched = &fh->sched;
 	struct ipu_psys_resource_pool *rpr;
 	struct ipu_psys_resource_alloc *alloc;
-	u8 id;
 
 	mutex_lock(&fh->mutex);
 	if (!list_empty(&sched->ppgs)) {
@@ -930,16 +1126,12 @@ int ipu_psys_fh_deinit(struct ipu_psys_fh *fh)
 			if (!(kppg->state &
 			      (PPG_STATE_STOPPED |
 			       PPG_STATE_STOPPING))) {
-				struct ipu_psys_kcmd tmp = {
-					.kpg = kppg->kpg,
-				};
-
 				rpr = &psys->res_pool_running;
 				alloc = &kppg->kpg->resource_alloc;
-				id = ipu_fw_psys_ppg_get_base_queue_id(&tmp);
+				/* queue_id is driver-owned; pg is shared DMA memory. */
 				ipu_psys_ppg_stop(kppg);
 				ipu_psys_free_resources(alloc, rpr);
-				ipu_psys_free_cmd_queue_res(rpr, id);
+				ipu_psys_free_cmd_queue_res(rpr, kppg->queue_id);
 				dev_dbg(dev, "s_change:%s %p %d -> %d\n",
 					__func__, kppg, kppg->state,
 					PPG_STATE_STOPPED);
@@ -948,17 +1140,7 @@ int ipu_psys_fh_deinit(struct ipu_psys_fh *fh)
 					pm_runtime_put(dev);
 			}
 			list_del(&kppg->list);
-			/*
-			 * ipu_psys_ppg_stop() only unlinks kppg from the
-			 * stop list, and only on its "exceptional stop" arm.
-			 * A kppg can still be linked on the scheduler's
-			 * module-global start list (e.g. after an -ENOSPC
-			 * resource-contention retry in
-			 * ipu_psys_scheduler_ppg_start()) with no other path
-			 * that unlinks it. Make sure kppg is off both
-			 * scheduler lists before it is freed below, so the
-			 * scheduler can never walk into freed memory.
-			 */
+			/* Unlink from both scheduler lists before freeing, regardless of state. */
 			ipu_psys_scheduler_remove_kppg(kppg, SCHED_START_LIST);
 			ipu_psys_scheduler_remove_kppg(kppg, SCHED_STOP_LIST);
 			mutex_unlock(&kppg->mutex);

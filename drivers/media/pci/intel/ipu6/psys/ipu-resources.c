@@ -401,6 +401,10 @@ int ipu_psys_allocate_cmd_queue_res(struct ipu_psys_resource_pool *pool)
 void ipu_psys_free_cmd_queue_res(struct ipu_psys_resource_pool *pool,
 				 u8 queue_id)
 {
+	/* pool->cmd_queues is a fixed 32-bit bitmap; reject anything past it. */
+	if (queue_id >= 32)
+		return;
+
 	spin_lock(&pool->queues_lock);
 	bitmap_clear(pool->cmd_queues, queue_id, 1);
 	spin_unlock(&pool->queues_lock);

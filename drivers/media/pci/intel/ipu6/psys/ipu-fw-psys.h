@@ -345,8 +345,7 @@ int ipu_fw_psys_ppg_buffer_set_set_keb(struct ipu_fw_psys_buffer_set *buf_set,
 struct ipu_fw_psys_buffer_set *
 ipu_fw_psys_ppg_create_buffer_set(struct ipu_psys_kcmd *kcmd,
 				  void *kaddr, u32 frame_counter);
-int ipu_fw_psys_ppg_enqueue_bufs(struct ipu_psys_kcmd *kcmd);
-u8 ipu_fw_psys_ppg_get_base_queue_id(struct ipu_psys_kcmd *kcmd);
+int ipu_fw_psys_ppg_enqueue_bufs(struct ipu_psys_kcmd *kcmd, unsigned int queue_id);
 void ipu_fw_psys_ppg_set_base_queue_id(struct ipu_psys_kcmd *kcmd, u8 queue_id);
 int ipu_fw_psys_pg_get_protocol(struct ipu_psys_kcmd *kcmd);
 int ipu_fw_psys_open(struct ipu_psys *psys);

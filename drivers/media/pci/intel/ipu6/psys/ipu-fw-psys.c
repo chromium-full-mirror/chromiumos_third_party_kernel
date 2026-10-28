@@ -30,7 +30,8 @@ int ipu_fw_psys_pg_disown(struct ipu_psys_kcmd *kcmd)
 	}
 	psys_cmd->command = IPU_FW_PSYS_PROCESS_GROUP_CMD_START;
 	psys_cmd->msg = 0;
-	psys_cmd->context_handle = kcmd->kpg->pg->ipu_virtual_address;
+	/* Use the driver's own cached IOVA; pg is shared DMA memory, not driver state. */
+	psys_cmd->context_handle = (u32)kcmd->kpg->pg_dma_addr;
 	ipu6_send_put_token(kcmd->fh->psys->fwcom, 0);
 
 out:
@@ -53,7 +54,8 @@ int ipu_fw_psys_ppg_suspend(struct ipu_psys_kcmd *kcmd)
 	}
 	psys_cmd->command = IPU_FW_PSYS_PROCESS_GROUP_CMD_SUSPEND;
 	psys_cmd->msg = 0;
-	psys_cmd->context_handle = kcmd->kpg->pg->ipu_virtual_address;
+	/* Use the driver's own cached IOVA; pg is shared DMA memory, not driver state. */
+	psys_cmd->context_handle = (u32)kcmd->kpg->pg_dma_addr;
 	ipu6_send_put_token(kcmd->fh->psys->fwcom, 1);
 
 out:
@@ -75,7 +77,8 @@ int ipu_fw_psys_ppg_resume(struct ipu_psys_kcmd *kcmd)
 	}
 	psys_cmd->command = IPU_FW_PSYS_PROCESS_GROUP_CMD_RESUME;
 	psys_cmd->msg = 0;
-	psys_cmd->context_handle = kcmd->kpg->pg->ipu_virtual_address;
+	/* Use the driver's own cached IOVA; pg is shared DMA memory, not driver state. */
+	psys_cmd->context_handle = (u32)kcmd->kpg->pg_dma_addr;
 	ipu6_send_put_token(kcmd->fh->psys->fwcom, 0);
 
 out:
@@ -97,7 +100,8 @@ int ipu_fw_psys_pg_abort(struct ipu_psys_kcmd *kcmd)
 	}
 	psys_cmd->command = IPU_FW_PSYS_PROCESS_GROUP_CMD_STOP;
 	psys_cmd->msg = 0;
-	psys_cmd->context_handle = kcmd->kpg->pg->ipu_virtual_address;
+	/* Use the driver's own cached IOVA; pg is shared DMA memory, not driver state. */
+	psys_cmd->context_handle = (u32)kcmd->kpg->pg_dma_addr;
 	ipu6_send_put_token(kcmd->fh->psys->fwcom, 0);
 
 out:
@@ -326,7 +330,8 @@ ipu_fw_psys_ppg_create_buffer_set(struct ipu_psys_kcmd *kcmd,
 	 * Set base struct members
 	 */
 	buffer_set->ipu_virtual_address = 0;
-	buffer_set->process_group_handle = kcmd->kpg->pg->ipu_virtual_address;
+	/* Use the driver's own cached IOVA; pg is shared DMA memory, not driver state. */
+	buffer_set->process_group_handle = (u32)kcmd->kpg->pg_dma_addr;
 	buffer_set->frame_counter = frame_counter;
 	buffer_set->terminal_count = kcmd->kpg->pg->terminal_count;
 
@@ -344,11 +349,10 @@ ipu_fw_psys_ppg_create_buffer_set(struct ipu_psys_kcmd *kcmd,
 	return buffer_set;
 }
 
-int ipu_fw_psys_ppg_enqueue_bufs(struct ipu_psys_kcmd *kcmd)
+int ipu_fw_psys_ppg_enqueue_bufs(struct ipu_psys_kcmd *kcmd, unsigned int queue_id)
 {
 	struct device *dev = &kcmd->fh->psys->adev->auxdev.dev;
 	struct ipu_fw_psys_cmd *psys_cmd;
-	unsigned int queue_id;
 	int ret = 0;
 	unsigned int size;
 
@@ -356,7 +360,6 @@ int ipu_fw_psys_ppg_enqueue_bufs(struct ipu_psys_kcmd *kcmd)
 		size = IPU6SE_FW_PSYS_N_PSYS_CMD_QUEUE_ID;
 	else
 		size = IPU6_FW_PSYS_N_PSYS_CMD_QUEUE_ID;
-	queue_id = kcmd->kpg->pg->base_queue_id;
 
 	if (queue_id >= size)
 		return -EINVAL;
@@ -375,11 +378,6 @@ int ipu_fw_psys_ppg_enqueue_bufs(struct ipu_psys_kcmd *kcmd)
 	ipu6_send_put_token(kcmd->fh->psys->fwcom, queue_id);
 
 	return ret;
-}
-
-u8 ipu_fw_psys_ppg_get_base_queue_id(struct ipu_psys_kcmd *kcmd)
-{
-	return kcmd->kpg->pg->base_queue_id;
 }
 
 void ipu_fw_psys_ppg_set_base_queue_id(struct ipu_psys_kcmd *kcmd, u8 queue_id)
