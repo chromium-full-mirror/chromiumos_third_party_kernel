@@ -395,11 +395,6 @@ enum kbase_atom_exit_protected_state {
  * @jc:                    GPU address of the job-chain.
  * @softjob_data:          Copy of data read from the user space buffer that @jc
  *                         points to.
- * @fence:                 Stores either an input or output sync fence,
- *                         depending on soft-job type
- * @sync_waiter:           Pointer to the sync fence waiter structure passed to
- *                         the callback function on signaling of the input
- *                         fence.
  * @dma_fence:             object containing pointers to both input & output
  *                         fences and other related members used for explicit
  *                         sync through soft jobs and for the implicit
@@ -565,7 +560,7 @@ struct kbase_jd_atom {
 #endif
 		bool fence_cb_added;
 
-		unsigned int context;
+		u64 context;
 		atomic_t seqno;
 	} dma_fence;
 #endif /* CONFIG_SYNC_FILE */
