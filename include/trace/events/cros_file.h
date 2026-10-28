@@ -8,7 +8,7 @@
 
 #include <linux/dcache.h>
 #include <linux/tracepoint.h>
-#include <linux/minmax.h>
+#include <linux/string.h>
 /* In kernels<6.6 fentry, fexit and LSM hooks for eBPF do not work for ARM platforms.
  * As a workaround the following tracepoints have been added to provide hooks for
  * XDR file event eBPF hooks for ARM platforms.
@@ -22,13 +22,9 @@ TRACE_EVENT_CONDITION(cros_filp_close_exit,
 		__array(char, name, 128)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *dname = &(filp->f_path.dentry->d_name);
-		static const unsigned int max_name_size = sizeof(__entry->name) - 1;
 
-		name_len = min(max_name_size, dname->len);
-		memmove(__entry->name, dname->name, name_len);
-		__entry->name[name_len] = '\0';
+		strscpy(__entry->name, READ_ONCE(dname->name), sizeof(__entry->name));
 	),
 	TP_printk("do_not_depend:%s", __entry->name)
 	);
@@ -44,23 +40,11 @@ TRACE_EVENT_CONDITION(cros_security_path_rename_exit,
 		__array(char, new_name, 128)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *old_dname = &(old_dentry->d_name);
 		struct qstr *new_dname = &(new_dentry->d_name);
-		/*  Max size without null terminator. */
-		static const unsigned int max_old_name_size = sizeof(__entry->old_name)-1;
-		static const unsigned int max_new_name_size = sizeof(__entry->new_name)-1;
 
-		__entry->old_name[0] = '\0';
-		__entry->new_name[0] = '\0';
-
-		name_len = min(old_dname->len, max_old_name_size);
-		memmove(__entry->old_name, old_dname->name, name_len);
-		__entry->old_name[name_len] = '\0';
-
-		name_len = min(new_dname->len, max_new_name_size);
-		memmove(__entry->new_name, new_dname->name, name_len);
-		__entry->new_name[name_len] = '\0';
+		strscpy(__entry->old_name, READ_ONCE(old_dname->name), sizeof(__entry->old_name));
+		strscpy(__entry->new_name, READ_ONCE(new_dname->name), sizeof(__entry->new_name));
 	),
 	TP_printk("do_not_depend: from:%s to:%s", __entry->old_name, __entry->new_name)
 	);
@@ -76,26 +60,18 @@ TRACE_EVENT_CONDITION(cros_vfs_rename_exit,
 	TP_fast_assign(
 		struct dentry *old_dentry = rd->old_dentry;
 		struct dentry *new_dentry = rd->new_dentry;
-		unsigned int name_len = 0;
 
 		__entry->old_name[0] = '\0';
 		__entry->new_name[0] = '\0';
 		if (old_dentry) {
 			struct qstr *old_dname = &(old_dentry->d_name);
-			/*  Max size without null terminator. */
-			static const unsigned int max_old_name_size = sizeof(__entry->old_name)-1;
 
-			name_len = min(old_dname->len, max_old_name_size);
-			memmove(__entry->old_name, old_dname->name, name_len);
-			__entry->old_name[name_len] = '\0';
+			strscpy(__entry->old_name, READ_ONCE(old_dname->name), sizeof(__entry->old_name));
 		}
 		if (new_dentry) {
 			struct qstr *new_dname = &(new_dentry->d_name);
-			static const unsigned int max_new_name_size = sizeof(__entry->new_name)-1;
 
-			name_len = min(new_dname->len, max_new_name_size);
-			memmove(__entry->new_name, new_dname->name, name_len);
-			__entry->new_name[name_len] = '\0';
+			strscpy(__entry->new_name, READ_ONCE(new_dname->name), sizeof(__entry->new_name));
 		}
 	),
 	TP_printk("do_not_depend: from:%s to:%s", __entry->old_name, __entry->new_name)
@@ -112,23 +88,11 @@ TRACE_EVENT_CONDITION(cros_security_inode_link_exit,
 		__array(char, new_name, 128)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *old_dname = &(old_dentry->d_name);
 		struct qstr *new_dname = &(new_dentry->d_name);
-		/*  Max size without null terminator. */
-		static const unsigned int max_old_name_size = sizeof(__entry->old_name)-1;
-		static const unsigned int max_new_name_size = sizeof(__entry->new_name)-1;
 
-		__entry->old_name[0] = '\0';
-		__entry->new_name[0] = '\0';
-
-		name_len = min(old_dname->len, max_old_name_size);
-		memmove(__entry->old_name, old_dname->name, name_len);
-		__entry->old_name[name_len] = '\0';
-
-		name_len = min(new_dname->len, max_new_name_size);
-		memmove(__entry->new_name, new_dname->name, name_len);
-		__entry->new_name[name_len] = '\0';
+		strscpy(__entry->old_name, READ_ONCE(old_dname->name), sizeof(__entry->old_name));
+		strscpy(__entry->new_name, READ_ONCE(new_dname->name), sizeof(__entry->new_name));
 	),
 	TP_printk("do_not_depend: from:%s to:%s", __entry->old_name, __entry->new_name)
 	);
@@ -142,15 +106,9 @@ TRACE_EVENT_CONDITION(cros_security_inode_unlink_exit,
 		__array(char, old_dentry, 128)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *old_dname = &(old_dentry->d_name);
-		/* Max size of string without null terminator. */
-		static const unsigned int max_old_dname_size = sizeof(__entry->old_dentry)-1;
 
-		__entry->old_dentry[0] = '\0';
-		name_len = min(max_old_dname_size, old_dname->len);
-		memmove(__entry->old_dentry, old_dname->name, name_len);
-		__entry->old_dentry[name_len] = '\0';
+		strscpy(__entry->old_dentry, READ_ONCE(old_dname->name), sizeof(__entry->old_dentry));
 	),
 	TP_printk("do_not_depend: unlinked %s", __entry->old_dentry)
 	);
@@ -165,19 +123,10 @@ TRACE_EVENT_CONDITION(cros_path_mount_exit,
 		__array(char, target_name, 128)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *target_dname = &(path->dentry->d_name);
-		// string length without null terminator.
-		static const unsigned int max_dev_name_size = sizeof(__entry->dev_name) - 1;
-		static const unsigned int max_target_name_size = sizeof(__entry->target_name)-1;
 
-		__entry->dev_name[0] = 0;
-		__entry->target_name[0] = '\0';
-		strncpy(__entry->dev_name, dev_name, max_dev_name_size);
-		__entry->dev_name[max_dev_name_size] = 0;
-		name_len = min(target_dname->len, max_target_name_size);
-		memmove(__entry->target_name, target_dname->name, name_len);
-		__entry->target_name[name_len] = '\0';
+		strscpy(__entry->dev_name, dev_name, sizeof(__entry->dev_name));
+		strscpy(__entry->target_name, READ_ONCE(target_dname->name), sizeof(__entry->target_name));
 	),
 	TP_printk("do_not_depend: dev_name:%s target:%s", __entry->dev_name, __entry->target_name)
 	);
@@ -190,15 +139,9 @@ TRACE_EVENT_CONDITION(cros_path_umount_entry,
 		__array(char, target_name, 128)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *target_dname = &(path->dentry->d_name);
-		/* Max size of string without null terminator. */
-		static const unsigned int max_target_name_size = sizeof(__entry->target_name)-1;
 
-		__entry->target_name[0] = '\0';
-		name_len = min(target_dname->len, max_target_name_size);
-		memmove(__entry->target_name, target_dname->name, name_len);
-		__entry->target_name[name_len] = '\0';
+		strscpy(__entry->target_name, READ_ONCE(target_dname->name), sizeof(__entry->target_name));
 	),
 	TP_printk("do_not_depend: unmounted:%s ", __entry->target_name)
 	);
@@ -211,15 +154,9 @@ TRACE_EVENT_CONDITION(cros_path_umount_exit,
 		__array(char, target_name, 128)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *target_dname = &(path->dentry->d_name);
-		/* Max size of string without null terminator. */
-		static const unsigned int max_target_name_size = sizeof(__entry->target_name)-1;
 
-		__entry->target_name[0] = '\0';
-		name_len = min(target_dname->len, max_target_name_size);
-		memmove(__entry->target_name, target_dname->name, name_len);
-		__entry->target_name[name_len] = '\0';
+		strscpy(__entry->target_name, READ_ONCE(target_dname->name), sizeof(__entry->target_name));
 	),
 	TP_printk("do_not_depend: unmounted:%s ", __entry->target_name)
 	);
@@ -235,30 +172,19 @@ TRACE_EVENT_CONDITION(cros_chmod_common_enter,
 		__field(umode_t, mode)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *dname = &(path->dentry->d_name);
-		static const unsigned int max_name_size = sizeof(__entry->name) - 1;
-		static const unsigned int max_root_size = sizeof(__entry->root) - 1;
-		static const unsigned int max_id_size = sizeof(__entry->id) - 1;
 
-		__entry->name[0] = '\0';
 		__entry->root[0] = '\0';
 		__entry->id[0] = '\0';
 		__entry->mode = mode;
 
-		name_len = min(max_name_size, dname->len);
-		memmove(__entry->name, dname->name, name_len);
-		__entry->name[name_len] = '\0';
+		strscpy(__entry->name, READ_ONCE(dname->name), sizeof(__entry->name));
 
 		if (path->dentry->d_sb && path->dentry->d_sb->s_root) {
 			struct qstr *root_name = &(path->dentry->d_sb->s_root->d_name);
 
-			name_len = min(root_name->len, max_root_size);
-			memmove(__entry->root, root_name->name, name_len);
-			__entry->root[name_len] = '\0';
-			name_len = min(max_id_size, sizeof(path->dentry->d_sb->s_id));
-			memmove(__entry->id, path->dentry->d_sb->s_id, name_len);
-			__entry->id[name_len] = '\0';
+			strscpy(__entry->root, READ_ONCE(root_name->name), sizeof(__entry->root));
+			strscpy(__entry->id, path->dentry->d_sb->s_id, sizeof(__entry->id));
 		}
 	),
 	TP_printk("do_not_depend:%s root:%s id:%s mode:0%o", __entry->name,
@@ -276,28 +202,19 @@ TRACE_EVENT_CONDITION(cros_chmod_common_exit,
 		__field(umode_t, mode)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *dname = &(path->dentry->d_name);
-		static const unsigned int max_name_size = sizeof(__entry->name) - 1;
-		static const unsigned int max_root_size = sizeof(__entry->root) - 1;
-		static const unsigned int max_id_size = sizeof(__entry->id) - 1;
 
-		__entry->name[0] = '\0'; __entry->root[0] = '\0';
-		__entry->id[0] = '\0'; __entry->mode = mode;
+		__entry->root[0] = '\0';
+		__entry->id[0] = '\0';
+		__entry->mode = mode;
 
-		name_len = min(max_name_size, dname->len);
-		memmove(__entry->name, dname->name, name_len);
-		__entry->name[name_len] = '\0';
+		strscpy(__entry->name, READ_ONCE(dname->name), sizeof(__entry->name));
 
 		if (path->dentry->d_sb && path->dentry->d_sb->s_root) {
 			struct qstr *root_name = &(path->dentry->d_sb->s_root->d_name);
 
-			name_len = min(root_name->len, max_root_size);
-			memmove(__entry->root, root_name->name, name_len);
-			__entry->root[name_len] = '\0';
-			name_len = min(max_id_size, sizeof(path->dentry->d_sb->s_id));
-			memmove(__entry->id, path->dentry->d_sb->s_id, name_len);
-			__entry->id[name_len] = '\0';
+			strscpy(__entry->root, READ_ONCE(root_name->name), sizeof(__entry->root));
+			strscpy(__entry->id, path->dentry->d_sb->s_id, sizeof(__entry->id));
 		}
 	),
 	TP_printk("do_not_depend:%s root:%s id:%s mode:0%o", __entry->name,
@@ -316,29 +233,20 @@ TRACE_EVENT_CONDITION(cros_chown_common_enter,
 		__field(gid_t, group)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *dname = &(path->dentry->d_name);
-		static const unsigned int max_name_size = sizeof(__entry->name) - 1;
-		static const unsigned int max_root_size = sizeof(__entry->root) - 1;
-		static const unsigned int max_id_size = sizeof(__entry->id) - 1;
 
-		__entry->name[0] = '\0'; __entry->root[0] = '\0';
-		__entry->id[0] = '\0'; __entry->user = user;
+		__entry->root[0] = '\0';
+		__entry->id[0] = '\0';
+		__entry->user = user;
 		__entry->group = group;
 
-		name_len = min(max_name_size, dname->len);
-		memmove(__entry->name, dname->name, name_len);
-		__entry->name[name_len] = '\0';
+		strscpy(__entry->name, READ_ONCE(dname->name), sizeof(__entry->name));
 
 		if (path->dentry->d_sb && path->dentry->d_sb->s_root) {
 			struct qstr *root_name = &(path->dentry->d_sb->s_root->d_name);
 
-			name_len = min(root_name->len, max_root_size);
-			memmove(__entry->root, root_name->name, name_len);
-			__entry->root[name_len] = '\0';
-			name_len = min(max_id_size, sizeof(path->dentry->d_sb->s_id));
-			memmove(__entry->id, path->dentry->d_sb->s_id, name_len);
-			__entry->id[name_len] = '\0';
+			strscpy(__entry->root, READ_ONCE(root_name->name), sizeof(__entry->root));
+			strscpy(__entry->id, path->dentry->d_sb->s_id, sizeof(__entry->id));
 		}
 	),
 	TP_printk("do_not_depend:%s root:%s id:%s user:%u group:%u",
@@ -358,29 +266,20 @@ TRACE_EVENT_CONDITION(cros_chown_common_exit,
 		__field(gid_t, group)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *dname = &(path->dentry->d_name);
-		static const unsigned int max_name_size = sizeof(__entry->name) - 1;
-		static const unsigned int max_root_size = sizeof(__entry->root) - 1;
-		static const unsigned int max_id_size = sizeof(__entry->id) - 1;
 
-		__entry->name[0] = '\0'; __entry->root[0] = '\0';
-		__entry->id[0] = '\0'; __entry->user = user;
+		__entry->root[0] = '\0';
+		__entry->id[0] = '\0';
+		__entry->user = user;
 		__entry->group = group;
 
-		name_len = min(max_name_size, dname->len);
-		memmove(__entry->name, dname->name, name_len);
-		__entry->name[name_len] = '\0';
+		strscpy(__entry->name, READ_ONCE(dname->name), sizeof(__entry->name));
 
 		if (path->dentry->d_sb && path->dentry->d_sb->s_root) {
 			struct qstr *root_name = &(path->dentry->d_sb->s_root->d_name);
 
-			name_len = min(root_name->len, max_root_size);
-			memmove(__entry->root, root_name->name, name_len);
-			__entry->root[name_len] = '\0';
-			name_len = min(max_id_size, sizeof(path->dentry->d_sb->s_id));
-			memmove(__entry->id, path->dentry->d_sb->s_id, name_len);
-			__entry->id[name_len] = '\0';
+			strscpy(__entry->root, READ_ONCE(root_name->name), sizeof(__entry->root));
+			strscpy(__entry->id, path->dentry->d_sb->s_id, sizeof(__entry->id));
 		}
 	),
 	TP_printk("do_not_depend:%s root:%s id:%s user:%u group:%u",
@@ -402,32 +301,22 @@ TRACE_EVENT_CONDITION(cros_vfs_utimes_enter,
 		__field(long, mtime_nsec)
 	),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *dname = &(path->dentry->d_name);
-		static const unsigned int max_name_size = sizeof(__entry->name) - 1;
-		static const unsigned int max_root_size = sizeof(__entry->root) - 1;
-		static const unsigned int max_id_size = sizeof(__entry->id) - 1;
 
-		__entry->name[0] = '\0'; __entry->root[0] = '\0';
+		__entry->root[0] = '\0';
 		__entry->id[0] = '\0';
 		__entry->atime_sec = times[0].tv_sec;
 		__entry->atime_nsec = times[0].tv_nsec;
 		__entry->mtime_sec = times[1].tv_sec;
 		__entry->mtime_nsec = times[1].tv_nsec;
 
-		name_len = min(max_name_size, dname->len);
-		memmove(__entry->name, dname->name, name_len);
-		__entry->name[name_len] = '\0';
+		strscpy(__entry->name, READ_ONCE(dname->name), sizeof(__entry->name));
 
 		if (path->dentry->d_sb && path->dentry->d_sb->s_root) {
 			struct qstr *root_name = &(path->dentry->d_sb->s_root->d_name);
 
-			name_len = min(root_name->len, max_root_size);
-			memmove(__entry->root, root_name->name, name_len);
-			__entry->root[name_len] = '\0';
-			name_len = min(max_id_size, sizeof(path->dentry->d_sb->s_id));
-			memmove(__entry->id, path->dentry->d_sb->s_id, name_len);
-			__entry->id[name_len] = '\0';
+			strscpy(__entry->root, READ_ONCE(root_name->name), sizeof(__entry->root));
+			strscpy(__entry->id, path->dentry->d_sb->s_id, sizeof(__entry->id));
 		}
 	),
 	TP_printk(
@@ -449,32 +338,22 @@ TRACE_EVENT_CONDITION(cros_vfs_utimes_exit,
 		__field(long, mtime_sec)
 		__field(long, mtime_nsec)),
 	TP_fast_assign(
-		unsigned int name_len = 0;
 		struct qstr *dname = &(path->dentry->d_name);
-		static const unsigned int max_name_size = sizeof(__entry->name) - 1;
-		static const unsigned int max_root_size = sizeof(__entry->root) - 1;
-		static const unsigned int max_id_size = sizeof(__entry->id) - 1;
 
-		__entry->name[0] = '\0'; __entry->root[0] = '\0';
+		__entry->root[0] = '\0';
 		__entry->id[0] = '\0';
 		__entry->atime_sec = times[0].tv_sec;
 		__entry->atime_nsec = times[0].tv_nsec;
 		__entry->mtime_sec = times[1].tv_sec;
 		__entry->mtime_nsec = times[1].tv_nsec;
 
-		name_len = min(max_name_size, dname->len);
-		memmove(__entry->name, dname->name, name_len);
-		__entry->name[name_len] = '\0';
+		strscpy(__entry->name, READ_ONCE(dname->name), sizeof(__entry->name));
 
 		if (path->dentry->d_sb && path->dentry->d_sb->s_root) {
 			struct qstr *root_name = &(path->dentry->d_sb->s_root->d_name);
 
-			name_len = min(root_name->len, max_root_size);
-			memmove(__entry->root, root_name->name, name_len);
-			__entry->root[name_len] = '\0';
-			name_len = min(max_id_size, sizeof(path->dentry->d_sb->s_id));
-			memmove(__entry->id, path->dentry->d_sb->s_id, name_len);
-			__entry->id[name_len] = '\0';
+			strscpy(__entry->root, READ_ONCE(root_name->name), sizeof(__entry->root));
+			strscpy(__entry->id, path->dentry->d_sb->s_id, sizeof(__entry->id));
 		}
 	),
 	TP_printk(
