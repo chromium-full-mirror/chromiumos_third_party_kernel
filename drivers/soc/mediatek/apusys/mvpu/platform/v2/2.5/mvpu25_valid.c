@@ -4,6 +4,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/overflow.h>
 
 #include "linux/soc/mediatek/mtk_apu_device.h"
 
@@ -37,6 +38,7 @@ int mvpu25_validation(void *hnd)
 	uint32_t buf_int_check_pass = 1;
 
 	uint32_t i = 0;
+	u32 j = 0;
 
 	uint32_t *sec_chk_addr = NULL;
 	uint32_t *sec_buf_size = NULL;
@@ -87,6 +89,7 @@ int mvpu25_validation(void *hnd)
 	uint32_t *ker_bin_each_iova = NULL;
 
 	uint32_t check_buf_size = 0;
+	u32 req_size = 0;
 
 	uint32_t session_id = 0xFFFFFFFF;
 	uint32_t hash_id = 0xFFFFFFFF;
@@ -94,8 +97,8 @@ int mvpu25_validation(void *hnd)
 	bool algo_all_same_buf = true;
 
 	uint32_t buf_cmd_cnt = 0;
-	uint32_t buf_cmd_kreg = 0;
-	uint32_t buf_cmd_next = 0;
+	u32 buf_cmd_kreg = 0xFFFFFFFF;
+	u32 buf_cmd_next = 0xFFFFFFFF;
 
 	bool support_mod_kerarg = false;
 
@@ -325,12 +328,20 @@ int mvpu25_validation(void *hnd)
 					sec_buf_size[i]);
 			}
 
+			if (sec_buf_attr[i] > BUF_RINGBUFFER) {
+				pr_info("[MVPU][Sec] [ERROR] unrecognized buf[%u] attr: %u\n",
+					i, sec_buf_attr[i]);
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
+
 			if (mvpu25_mem_use_iova(sec_chk_addr[i]) == false) {
 				if (sec_chk_addr[i] == 0) {
 					buf_cmd_cnt++;
 					if (buf_cmd_cnt == MVPU_MIN_CMDBUF_NUM) {
 						buf_cmd_kreg = i;
-						buf_cmd_next = i + 1;
+						if (i + 1 < buf_num)
+							buf_cmd_next = i + 1;
 					}
 					// skips the integrity check below, but
 					// mvpu25_update_hash_pool() still copies
@@ -370,6 +381,12 @@ int mvpu25_validation(void *hnd)
 			goto END_WITH_MUTEX;
 		}
 
+		if (algo_in_pool &&
+		    !mvpu25_match_hash_pool(session_id, hash_id, buf_num,
+					    buf_cmd_kreg, sec_chk_addr,
+					    sec_buf_size, sec_buf_attr))
+			algo_in_pool = false;
+
 		ret = mvpu25_update_mpu(mvpu_req, session_id, hash_id,
 						sec_chk_addr, sec_buf_size, sec_buf_attr, false);
 
@@ -383,10 +400,13 @@ int mvpu25_validation(void *hnd)
 
 		if (ret != 0)
 			goto END_WITH_MUTEX;
-	} else if (kerarg_num > 0) {
-		ret = -EINVAL;
-		pr_info("[MVPU][Sec] online batch combined with kernel args FAIL\n");
-		goto END_WITH_MUTEX;
+	} else {
+		algo_in_pool = false;
+		if (kerarg_num > 0) {
+			ret = -EINVAL;
+			pr_info("[MVPU][Sec] online batch combined with kernel args FAIL\n");
+			goto END_WITH_MUTEX;
+		}
 	}
 
 	if (algo_in_pool == false) {
@@ -408,80 +428,99 @@ int mvpu25_validation(void *hnd)
 		}
 	}
 
-	if (algo_in_pool == false) {
-		if (kerarg_num != 0) {
-			if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
-					(uint64_t)mvpu_req->kerarg_buf_id,
-					kerarg_num*sizeof(uint32_t)) != 0) {
-				pr_info("[MVPU][Sec] kerarg_buf_id integrity checked FAIL\n");
+	if (!sec_chk_addr || !sec_buf_size || !sec_buf_attr) {
+		pr_info("[MVPU][Sec] [ERROR] missing sec buf info\n");
+		ret = -EINVAL;
+		goto END_WITH_MUTEX;
+	}
+
+	if (kerarg_num != 0) {
+		if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
+					       (u64)mvpu_req->kerarg_buf_id,
+					       kerarg_num * sizeof(u32)) != 0) {
+			pr_info("[MVPU][Sec] kerarg_buf_id integrity checked FAIL\n");
+			ret = -EINVAL;
+			goto END_WITH_MUTEX;
+		}
+
+		if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
+					       (u64)mvpu_req->kerarg_offset,
+					       kerarg_num * sizeof(u32)) != 0) {
+			pr_info("[MVPU][Sec] kerarg_offset integrity checked FAIL\n");
+			ret = -EINVAL;
+			goto END_WITH_MUTEX;
+		}
+
+		if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
+					       (u64)mvpu_req->kerarg_size,
+					       kerarg_num * sizeof(u32)) != 0) {
+			pr_info("[MVPU][Sec] kerarg_size integrity checked FAIL\n");
+			ret = -EINVAL;
+			goto END_WITH_MUTEX;
+		}
+
+		/* get primem only when ker arg num != 0 & not get into check flow */
+		primem_num = mvpu_req->primem_num;
+		if (primem_num != 0) {
+			if (check_mul_overflow(primem_num, (u32)sizeof(u32),
+					       &req_size)) {
+				pr_info("[MVPU][Sec] primem_num overflow: %u\n", primem_num);
 				ret = -EINVAL;
 				goto END_WITH_MUTEX;
 			}
 
 			if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
-					(uint64_t)mvpu_req->kerarg_offset,
-					kerarg_num*sizeof(uint32_t)) != 0) {
-				pr_info("[MVPU][Sec] kerarg_offset integrity checked FAIL\n");
+					(u64)mvpu_req->primem_src_buf_id,
+					req_size) != 0) {
+				pr_info("[MVPU][Sec] primem_src_buf_id integrity checked FAIL\n");
 				ret = -EINVAL;
 				goto END_WITH_MUTEX;
 			}
 
 			if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
-					(uint64_t)mvpu_req->kerarg_size,
-					kerarg_num*sizeof(uint32_t)) != 0) {
-				pr_info("[MVPU][Sec] kerarg_size integrity checked FAIL\n");
+					(u64)mvpu_req->primem_dst_buf_id,
+					req_size) != 0) {
+				pr_info("[MVPU][Sec] primem_dst_buf_id integrity checked FAIL\n");
 				ret = -EINVAL;
 				goto END_WITH_MUTEX;
 			}
 
-			// get primem only when ker arg num != 0 & not get into check flow
-			primem_num = mvpu_req->primem_num;
-			if (primem_num != 0) {
-				if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
-						(uint64_t)mvpu_req->primem_src_buf_id,
-						primem_num*sizeof(uint32_t)) != 0) {
-					pr_info("[MVPU][Sec] primem_src_buf_id integrity checked FAIL\n");
-					ret = -EINVAL;
-					goto END_WITH_MUTEX;
-				}
+			if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
+						       (u64)mvpu_req->primem_dst_offset,
+						       req_size) != 0) {
+				pr_info("[MVPU][Sec] primem_dst_offset integrity checked FAIL\n");
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
 
-				if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
-						(uint64_t)mvpu_req->primem_dst_buf_id,
-						primem_num*sizeof(uint32_t)) != 0) {
-					pr_info("[MVPU][Sec] primem_dst_buf_id integrity checked FAIL\n");
-					ret = -EINVAL;
-					goto END_WITH_MUTEX;
-				}
+			if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
+						       (u64)mvpu_req->primem_src_offset,
+						       req_size) != 0) {
+				pr_info("[MVPU][Sec] primem_src_offset integrity checked FAIL\n");
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
 
-				if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
-						(uint64_t)mvpu_req->primem_dst_offset,
-						primem_num*sizeof(uint32_t)) != 0) {
-					pr_info("[MVPU][Sec] primem_dst_offset integrity checked FAIL\n");
-					ret = -EINVAL;
-					goto END_WITH_MUTEX;
-				}
+			if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
+						       (u64)mvpu_req->primem_size,
+						       req_size) != 0) {
+				pr_info("[MVPU][Sec] primem_size integrity checked FAIL\n");
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
+		} /* primem_num != 0 */
+	} /* kerarg_num != 0 */
 
-				if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
-						(uint64_t)mvpu_req->primem_src_offset,
-						primem_num*sizeof(uint32_t)) != 0) {
-					pr_info("[MVPU][Sec] primem_src_offset integrity checked FAIL\n");
-					ret = -EINVAL;
-					goto END_WITH_MUTEX;
-				}
-
-				if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
-						(uint64_t)mvpu_req->primem_size,
-						primem_num*sizeof(uint32_t)) != 0) {
-					pr_info("[MVPU][Sec] primem_size integrity checked FAIL\n");
-					ret = -EINVAL;
-					goto END_WITH_MUTEX;
-				}
-			} //(primem_num != 0)
-		} //(kerarg_num != 0)
+	if (rp_num != 0) {
+		if (check_mul_overflow(rp_num, (u32)sizeof(u32), &req_size)) {
+			pr_info("[MVPU][Sec] rp_num overflow: %u\n", rp_num);
+			ret = -EINVAL;
+			goto END_WITH_MUTEX;
+		}
 
 		if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
 				(uint64_t)mvpu_req->target_buf_old_base,
-				rp_num*sizeof(uint32_t)) != 0) {
+				req_size) != 0) {
 			pr_info("[MVPU][Sec] target_buf_old_base integrity checked FAIL\n");
 			ret = -EINVAL;
 			goto END_WITH_MUTEX;
@@ -489,7 +528,7 @@ int mvpu25_validation(void *hnd)
 
 		if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
 				(uint64_t)mvpu_req->target_buf_old_offset,
-				rp_num*sizeof(uint32_t)) != 0) {
+				req_size) != 0) {
 			pr_info("[MVPU][Sec] target_buf_old_offset integrity checked FAIL\n");
 			ret = -EINVAL;
 			goto END_WITH_MUTEX;
@@ -497,7 +536,7 @@ int mvpu25_validation(void *hnd)
 
 		if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
 				(uint64_t)mvpu_req->target_buf_new_base,
-				rp_num*sizeof(uint32_t)) != 0) {
+				req_size) != 0) {
 			pr_info("[MVPU][Sec] target_buf_new_base integrity checked FAIL\n");
 			ret = -EINVAL;
 			goto END_WITH_MUTEX;
@@ -505,7 +544,7 @@ int mvpu25_validation(void *hnd)
 
 		if (apusys_mem_validate_by_cmd(session, cmd_hnd->cmd,
 				(uint64_t)mvpu_req->target_buf_new_offset,
-				rp_num*sizeof(uint32_t)) != 0) {
+				req_size) != 0) {
 			pr_info("[MVPU][Sec] target_buf_new_offset integrity checked FAIL\n");
 			ret = -EINVAL;
 			goto END_WITH_MUTEX;
@@ -588,10 +627,26 @@ int mvpu25_validation(void *hnd)
 				ret = -EINVAL;
 				goto END_WITH_MUTEX;
 			}
+			if (!mvpu25_mem_use_iova(sec_chk_addr[kerarg_buf_id[i]]) ||
+			    (sec_buf_attr[kerarg_buf_id[i]] != BUF_NORMAL &&
+			     sec_buf_attr[kerarg_buf_id[i]] != BUF_RINGBUFFER)) {
+				pr_info("[MVPU][Sec] kerarg[%u] invalid buf %u (addr 0x%x, attr %u)\n",
+					i, kerarg_buf_id[i],
+					sec_chk_addr[kerarg_buf_id[i]],
+					sec_buf_attr[kerarg_buf_id[i]]);
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
 			if ((u64)kerarg_offset[i] + kerarg_size[i] > sec_buf_size[kerarg_buf_id[i]]) {
 				pr_info("[MVPU][Sec] kerarg[%u] out of bounds: ofst 0x%x, size 0x%x, buf_size 0x%x\n",
 					i, kerarg_offset[i], kerarg_size[i],
 					sec_buf_size[kerarg_buf_id[i]]);
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
+			if (!apusys_mem_query_kva_by_sess(session, sec_chk_addr[kerarg_buf_id[i]])) {
+				pr_info("[MVPU][Sec] kerarg[%u] missing kva for buf %u\n",
+					i, kerarg_buf_id[i]);
 				ret = -EINVAL;
 				goto END_WITH_MUTEX;
 			}
@@ -691,6 +746,17 @@ int mvpu25_validation(void *hnd)
 					ret = -EINVAL;
 					goto END_WITH_MUTEX;
 				}
+				if (!mvpu25_mem_use_iova(sec_chk_addr[primem_src_buf_id[i]]) ||
+				    !mvpu25_mem_use_iova(sec_chk_addr[primem_dst_buf_id[i]]) ||
+				    (sec_buf_attr[primem_src_buf_id[i]] != BUF_NORMAL &&
+				     sec_buf_attr[primem_src_buf_id[i]] != BUF_RINGBUFFER) ||
+				    (sec_buf_attr[primem_dst_buf_id[i]] != BUF_NORMAL &&
+				     sec_buf_attr[primem_dst_buf_id[i]] != BUF_RINGBUFFER)) {
+					pr_info("[MVPU][Sec] primem[%u] invalid buf attr/addr: src %u, dst %u\n",
+						i, primem_src_buf_id[i], primem_dst_buf_id[i]);
+					ret = -EINVAL;
+					goto END_WITH_MUTEX;
+				}
 				if ((u64)primem_src_offset[i] + primem_size[i] > sec_buf_size[primem_src_buf_id[i]]) {
 					pr_info("[MVPU][Sec] primem[%u] src out of bounds: ofst 0x%x, size 0x%x, buf_size 0x%x\n",
 						i, primem_src_offset[i], primem_size[i],
@@ -707,6 +773,34 @@ int mvpu25_validation(void *hnd)
 					goto END_WITH_MUTEX;
 				}
 			}
+
+			for (j = 0; j < kerarg_num; j++) {
+				for (i = 0; i < primem_num; i++) {
+					u64 dst_ofst;
+					u64 copy_size;
+
+					if (kerarg_buf_id[j] != primem_src_buf_id[i] ||
+					    kerarg_offset[j] < primem_src_offset[i] ||
+					    (u64)kerarg_offset[j] >=
+					    (u64)primem_src_offset[i] + primem_size[i])
+						continue;
+
+					dst_ofst = (u64)primem_dst_offset[i] +
+						(u64)(kerarg_offset[j] - primem_src_offset[i]) *
+						MVPU_PE_NUM;
+					copy_size = DIV_ROUND_UP((u64)kerarg_size[j], 2) *
+						MVPU_DUP_BUF_SIZE;
+					if (dst_ofst + copy_size >
+					    sec_buf_size[primem_dst_buf_id[i]]) {
+						pr_info("[MVPU][Sec] primem[%u] kerarg[%u] copy out of bounds: dst_ofst 0x%llx, copy_size 0x%llx, buf_size 0x%x\n",
+							i, j, dst_ofst, copy_size,
+							sec_buf_size[primem_dst_buf_id[i]]);
+						ret = -EINVAL;
+						goto END_WITH_MUTEX;
+					}
+					break;
+				}
+			}
 		}
 	}
 
@@ -721,8 +815,13 @@ int mvpu25_validation(void *hnd)
 		tgtbuf_old_base_kva =
 			apusys_mem_query_kva_by_sess(session, mvpu_req->target_buf_old_base);
 
-		if (tgtbuf_old_base_kva != NULL)
-			memcpy(target_buf_old_base, tgtbuf_old_base_kva, rp_num*sizeof(uint32_t));
+		if (tgtbuf_old_base_kva) {
+			memcpy(target_buf_old_base, tgtbuf_old_base_kva,
+			       rp_num * sizeof(u32));
+		} else {
+			ret = -ENOMEM;
+			goto END_WITH_MUTEX;
+		}
 
 		target_buf_old_offset = kcalloc(rp_num, sizeof(uint32_t), GFP_KERNEL);
 		if (target_buf_old_offset == NULL) {
@@ -733,8 +832,13 @@ int mvpu25_validation(void *hnd)
 		tgtbuf_old_ofst_kva =
 			apusys_mem_query_kva_by_sess(session, mvpu_req->target_buf_old_offset);
 
-		if (tgtbuf_old_ofst_kva != NULL)
-			memcpy(target_buf_old_offset, tgtbuf_old_ofst_kva, rp_num*sizeof(uint32_t));
+		if (tgtbuf_old_ofst_kva) {
+			memcpy(target_buf_old_offset, tgtbuf_old_ofst_kva,
+			       rp_num * sizeof(u32));
+		} else {
+			ret = -ENOMEM;
+			goto END_WITH_MUTEX;
+		}
 
 		target_buf_new_base = kcalloc(rp_num, sizeof(uint32_t), GFP_KERNEL);
 		if (target_buf_new_base == NULL) {
@@ -745,8 +849,13 @@ int mvpu25_validation(void *hnd)
 		tgtbuf_new_base_kva =
 			apusys_mem_query_kva_by_sess(session, mvpu_req->target_buf_new_base);
 
-		if (tgtbuf_new_base_kva != NULL)
-			memcpy(target_buf_new_base, tgtbuf_new_base_kva, rp_num*sizeof(uint32_t));
+		if (tgtbuf_new_base_kva) {
+			memcpy(target_buf_new_base, tgtbuf_new_base_kva,
+			       rp_num * sizeof(u32));
+		} else {
+			ret = -ENOMEM;
+			goto END_WITH_MUTEX;
+		}
 
 		target_buf_new_offset = kcalloc(rp_num, sizeof(uint32_t), GFP_KERNEL);
 		if (target_buf_new_offset == NULL) {
@@ -757,8 +866,13 @@ int mvpu25_validation(void *hnd)
 		tgtbuf_new_ofst_kva =
 			apusys_mem_query_kva_by_sess(session, mvpu_req->target_buf_new_offset);
 
-		if (tgtbuf_new_ofst_kva != NULL)
-			memcpy(target_buf_new_offset, tgtbuf_new_ofst_kva, rp_num*sizeof(uint32_t));
+		if (tgtbuf_new_ofst_kva) {
+			memcpy(target_buf_new_offset, tgtbuf_new_ofst_kva,
+			       rp_num * sizeof(u32));
+		} else {
+			ret = -ENOMEM;
+			goto END_WITH_MUTEX;
+		}
 
 		target_buf_old_map = kcalloc(rp_num, sizeof(uint32_t), GFP_KERNEL);
 		if (target_buf_old_map == NULL) {
@@ -775,7 +889,7 @@ int mvpu25_validation(void *hnd)
 
 	if ((sec_chk_addr != NULL) && (sec_buf_attr != NULL)) {
 		//map rp_info to buf_id
-		mvpu25_map_base_buf_id(buf_num,
+		ret = mvpu25_map_base_buf_id(buf_num,
 						sec_chk_addr,
 						sec_buf_attr,
 						rp_num,
@@ -785,10 +899,49 @@ int mvpu25_validation(void *hnd)
 						target_buf_new_base,
 						buf_cmd_kreg,
 						buf_cmd_next);
+		if (ret != 0)
+			goto END_WITH_MUTEX;
 	} else {
 		pr_info("[MVPU][Sec] [ERROR] sec_chk_addr or sec_buf_attr is NULL\n");
 		ret = -ENOMEM;
 		goto END_WITH_MUTEX;
+	}
+
+	for (i = 0; i < rp_num; i++) {
+		if (target_buf_old_base[i] == 0) {
+			if (!kreg_kva ||
+			    (u64)target_buf_old_offset[i] + sizeof(u32) >
+			    cmdbuf[MVPU_CMD_KREG_BASE_IDX].size) {
+				pr_info("[MVPU][Sec] rp[%u] out of kreg bounds: ofst 0x%x, size 0x%x\n",
+					i, target_buf_old_offset[i],
+					cmdbuf[MVPU_CMD_KREG_BASE_IDX].size);
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
+#ifdef MVPU_SEC_KREG_IN_POOL
+			if ((u64)target_buf_old_offset[i] + sizeof(u32) >
+			    sec_buf_size[target_buf_old_map[i]]) {
+				pr_info("[MVPU][Sec] rp[%u] out of kreg pool buf bounds: ofst 0x%x, buf_size 0x%x\n",
+					i, target_buf_old_offset[i],
+					sec_buf_size[target_buf_old_map[i]]);
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
+#endif
+		} else {
+			if (!mvpu25_mem_use_iova(sec_chk_addr[target_buf_old_map[i]]) ||
+			    (sec_buf_attr[target_buf_old_map[i]] != BUF_NORMAL &&
+			     sec_buf_attr[target_buf_old_map[i]] != BUF_RINGBUFFER) ||
+			    (u64)target_buf_old_offset[i] + sizeof(u32) >
+			    sec_buf_size[target_buf_old_map[i]]) {
+				pr_info("[MVPU][Sec] rp[%u] invalid old buf %u or offset 0x%x (size 0x%x)\n",
+					i, target_buf_old_map[i],
+					target_buf_old_offset[i],
+					sec_buf_size[target_buf_old_map[i]]);
+				ret = -EINVAL;
+				goto END_WITH_MUTEX;
+			}
+		}
 	}
 
 	if (algo_in_pool == true)
@@ -799,6 +952,7 @@ int mvpu25_validation(void *hnd)
 		ret = mvpu25_replace_img_knl(session,
 					buf_num,
 					sec_chk_addr,
+					sec_buf_size,
 					sec_buf_attr,
 					rp_num,
 					target_buf_old_map,
@@ -810,11 +964,21 @@ int mvpu25_validation(void *hnd)
 					ker_bin_num,
 					ker_bin_each_iova);
 
-		if (mvpu_req->mpu_num != 0)
+		if (ret == 0 && mvpu_req->mpu_num != 0)
 			ret = mvpu25_add_img_mpu(mvpu_req);
 
 		goto END_WITH_MUTEX;
 	}
+
+#ifdef MVPU_SEC_KREG_IN_POOL
+	if (buf_cmd_kreg >= buf_num ||
+	    (sec_buf_attr[buf_cmd_kreg] != BUF_NORMAL &&
+	     sec_buf_attr[buf_cmd_kreg] != BUF_RINGBUFFER)) {
+		pr_info("[MVPU][Sec] [ERROR] invalid buf_cmd_kreg: %u\n", buf_cmd_kreg);
+		ret = -EINVAL;
+		goto END_WITH_MUTEX;
+	}
+#endif
 
 	//mem pool: session/hash
 	if (session_id != 0xFFFFFFFF) {
@@ -833,7 +997,9 @@ int mvpu25_validation(void *hnd)
 
 		ret = mvpu25_update_hash_pool(session, algo_in_img, session_id,
 					      hash_id, batch_name_hash, buf_num,
-					      kreg_kva, sec_chk_addr,
+					      kreg_kva,
+					      cmdbuf[MVPU_CMD_KREG_BASE_IDX].size,
+					      buf_cmd_kreg, sec_chk_addr,
 					      sec_buf_size, sec_buf_attr);
 
 		if (ret != 0) {
@@ -872,6 +1038,8 @@ int mvpu25_validation(void *hnd)
 						batch_name_hash,
 						buf_num,
 						kreg_kva,
+						cmdbuf[MVPU_CMD_KREG_BASE_IDX].size,
+						buf_cmd_kreg,
 						sec_chk_addr,
 						sec_buf_size,
 						sec_buf_attr);
@@ -924,27 +1092,6 @@ REPLACE_MEM:
 	if (ret != 0)
 		goto err_clear_hash;
 
-#ifdef FULL_RP_INFO
-	ret = mvpu25_save_hash_info(session_id,
-						hash_id,
-						buf_num,
-						rp_num,
-						sec_chk_addr,
-						target_buf_old_base,
-						target_buf_old_offset,
-						target_buf_new_base,
-						target_buf_new_offset,
-						target_buf_old_map,
-						target_buf_new_map);
-#else
-	ret = mvpu25_save_hash_info(session_id,
-						hash_id,
-						buf_num,
-						sec_chk_addr);
-#endif
-	if (ret != 0)
-		goto err_clear_hash;
-
 	ret = mvpu25_replace_mem(session_id, hash_id,
 					sec_buf_size,
 					sec_buf_attr,
@@ -963,6 +1110,33 @@ REPLACE_MEM:
 	if (ret != 0)
 		goto err_clear_hash;
 
+	/*
+	 * Only record the new IO addresses once the pool has been
+	 * patched, so a failed replacement cannot make a later command
+	 * skip replacement with stale pool contents.
+	 */
+#ifdef FULL_RP_INFO
+	ret = mvpu25_save_hash_info(session_id,
+						hash_id,
+						algo_in_pool,
+						buf_num,
+						rp_num,
+						sec_chk_addr,
+						target_buf_old_base,
+						target_buf_old_offset,
+						target_buf_new_base,
+						target_buf_new_offset,
+						target_buf_old_map,
+						target_buf_new_map);
+#else
+	ret = mvpu25_save_hash_info(session_id,
+						hash_id,
+						buf_num,
+						sec_chk_addr);
+#endif
+	if (ret != 0)
+		goto err_clear_hash;
+
 	ret = mvpu25_update_mpu(mvpu_req, session_id, hash_id,
 					sec_chk_addr, sec_buf_size, sec_buf_attr, true);
 
@@ -978,10 +1152,20 @@ REPLACE_MEM:
 
 TRIGGER_SETTING:
 #ifdef MVPU_SEC_KREG_IN_POOL
-	mvpu25_get_pool_kreg_iova(&kreg_iova_pool,
+	if (buf_cmd_kreg >= buf_num ||
+	    (sec_buf_attr[buf_cmd_kreg] != BUF_NORMAL &&
+	     sec_buf_attr[buf_cmd_kreg] != BUF_RINGBUFFER)) {
+		pr_info("[MVPU][Sec] [ERROR] invalid buf_cmd_kreg: %u\n", buf_cmd_kreg);
+		ret = -EINVAL;
+		goto err_clear_hash;
+	}
+
+	ret = mvpu25_get_pool_kreg_iova(&kreg_iova_pool,
 						session_id,
 						hash_id,
 						buf_cmd_kreg);
+	if (ret != 0)
+		goto err_clear_hash;
 
 	// set KREG iova to uP
 	mvpu_req->header.reg_bundle_setting_1.dwValue = kreg_iova_pool;
