@@ -827,26 +827,19 @@ int mvpu25_validation(void *hnd)
 				goto END_WITH_MUTEX;
 			}
 #endif
+		}
 
+		mvpu25_clear_hash(session_id, hash_id);
+
+		ret = mvpu25_update_hash_pool(session, algo_in_img, session_id,
+					      hash_id, batch_name_hash, buf_num,
+					      kreg_kva, sec_chk_addr,
+					      sec_buf_size, sec_buf_attr);
+
+		if (ret != 0) {
+			pr_info("[MVPU][SEC] hash error: ret = 0x%08x\n", ret);
 			mvpu25_clear_hash(session_id, hash_id);
-
-			ret = mvpu25_update_hash_pool(session,
-						algo_in_img,
-						session_id,
-						hash_id,
-						batch_name_hash,
-						buf_num,
-						kreg_kva,
-						sec_chk_addr,
-						sec_buf_size,
-						sec_buf_attr);
-
-			if (ret != 0) {
-				pr_info("[MVPU][SEC] hash error: ret = 0x%08x\n",
-							ret);
-				mvpu25_clear_hash(session_id, hash_id);
-				goto END_WITH_MUTEX;
-			}
+			goto END_WITH_MUTEX;
 		}
 	} else {
 		session_id = mvpu25_get_avail_session_id();
@@ -896,7 +889,7 @@ REPLACE_MEM:
 	rp_skip_buf = kcalloc(buf_num, sizeof(uint32_t), GFP_KERNEL);
 	if (rp_skip_buf == NULL) {
 		ret = -ENOMEM;
-		goto END_WITH_MUTEX;
+		goto err_clear_hash;
 	}
 
 	if (algo_in_pool == true) {
@@ -929,7 +922,7 @@ REPLACE_MEM:
 							kreg_kva);
 
 	if (ret != 0)
-		goto END_WITH_MUTEX;
+		goto err_clear_hash;
 
 #ifdef FULL_RP_INFO
 	ret = mvpu25_save_hash_info(session_id,
@@ -948,11 +941,9 @@ REPLACE_MEM:
 						hash_id,
 						buf_num,
 						sec_chk_addr);
-
-	if (ret != 0)
-		goto END_WITH_MUTEX;
-
 #endif
+	if (ret != 0)
+		goto err_clear_hash;
 
 	ret = mvpu25_replace_mem(session_id, hash_id,
 					sec_buf_attr,
@@ -968,7 +959,7 @@ REPLACE_MEM:
 					kreg_kva);
 
 	if (ret != 0)
-		goto END_WITH_MUTEX;
+		goto err_clear_hash;
 
 	ret = mvpu25_update_mpu(mvpu_req, session_id, hash_id,
 					sec_chk_addr, sec_buf_size, sec_buf_attr, true);
@@ -981,7 +972,7 @@ REPLACE_MEM:
 	}
 
 	if (ret != 0)
-		goto END_WITH_MUTEX;
+		goto err_clear_hash;
 
 TRIGGER_SETTING:
 #ifdef MVPU_SEC_KREG_IN_POOL
@@ -1011,9 +1002,15 @@ TRIGGER_SETTING:
 					primem_size);
 		if (ret) {
 			pr_info("[MVPU][Sec] replace kerarg failed: %d\n", ret);
-			goto END_WITH_MUTEX;
+			goto err_clear_hash;
 		}
 	}
+
+	goto END_WITH_MUTEX;
+
+err_clear_hash:
+	if (!algo_in_pool)
+		mvpu25_clear_hash(session_id, hash_id);
 
 END_WITH_MUTEX:
 	mutex_unlock(&mvpu25_pool_lock);

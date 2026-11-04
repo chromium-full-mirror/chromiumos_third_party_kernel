@@ -479,7 +479,13 @@ uint32_t mvpu25_get_avail_hash_id(uint32_t session_id)
 
 void mvpu25_clear_hash(uint32_t session_id, uint32_t hash_id)
 {
-	struct mvpu_hash_pool *pool = hash_pool[session_id];
+	struct mvpu_hash_pool *pool;
+
+	if (session_id >= MAX_SAVE_SESSION || hash_id >= MAX_SAVE_HASH ||
+	    !hash_pool[session_id])
+		return;
+
+	pool = hash_pool[session_id];
 
 	// clear old hash settings
 	if (pool->hash_list[hash_id] != 0) {
@@ -501,6 +507,11 @@ void mvpu25_clear_hash(uint32_t session_id, uint32_t hash_id)
 		if (!IS_ERR_OR_NULL(pool->hash_dma_buf[hash_id]))
 			dma_buf_put(pool->hash_dma_buf[hash_id]);
 		pool->hash_dma_buf[hash_id] = NULL;
+
+		if (pool->dma_heap[hash_id]) {
+			dma_heap_put(pool->dma_heap[hash_id]);
+			pool->dma_heap[hash_id] = NULL;
+		}
 
 		pool->hash_base_iova[hash_id] = 0;
 		pool->hash_pool_size[hash_id] = 0;
@@ -541,15 +552,18 @@ void mvpu25_free_all_hash(uint32_t session_id)
 {
 	uint32_t hash_id = 0;
 
+	if (session_id >= MAX_SAVE_SESSION || !hash_pool[session_id])
+		return;
+
 	if (mvpu_loglvl_sec >= APUSYS_MVPU_LOG_DBG)
 		pr_info("[MVPU][Sec] %s saved_session[%d]\n", __func__, session_id);
 
 	for (hash_id = 0; hash_id < MAX_SAVE_HASH; hash_id++) {
 		if (hash_pool[session_id]->hash_list[hash_id] != 0)
 			mvpu25_clear_hash(session_id, hash_id);
-		else
-			break;
 	}
+
+	hash_pool[session_id]->hash_oldest = 0;
 }
 
 int mvpu25_update_hash_pool(void *session,
@@ -592,7 +606,7 @@ int mvpu25_update_hash_pool(void *session,
 
 	if (!hash_pool[session_id]->dma_heap[hash_id]) {
 		pr_info("[MVPU][Sec] heap find fail\n");
-		return -1;
+		return -ENODEV;
 	}
 
 	// count buf size, accumulate in u64 so sec_buf_size[] cannot wrap the total
@@ -634,7 +648,7 @@ int mvpu25_update_hash_pool(void *session,
 
 	if (g_mvpu_platdata->pdev == NULL) {
 		pr_info("[MVPU][Sec] mvpu_plat_dev is NULL\n");
-		return -1;
+		return -ENODEV;
 	}
 
 	hash_pool[session_id]->attach[hash_id] =
@@ -849,6 +863,7 @@ int mvpu25_save_hash_info(uint32_t session_id,
 	hash_pool[session_id]->rp_num[hash_id] = rp_num;
 #endif
 
+	kfree(hash_pool[session_id]->sec_chk_addr[hash_id]);
 	hash_pool[session_id]->sec_chk_addr[hash_id] =
 		kcalloc(hash_pool[session_id]->buf_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
 
@@ -861,6 +876,7 @@ int mvpu25_save_hash_info(uint32_t session_id,
 	}
 
 #ifdef FULL_RP_INFO
+	kfree(hash_pool[session_id]->target_buf_old_base[hash_id]);
 	hash_pool[session_id]->target_buf_old_base[hash_id] =
 		kcalloc(hash_pool[session_id]->rp_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
 
@@ -872,6 +888,7 @@ int mvpu25_save_hash_info(uint32_t session_id,
 		return -ENOMEM;
 	}
 
+	kfree(hash_pool[session_id]->target_buf_old_offset[hash_id]);
 	hash_pool[session_id]->target_buf_old_offset[hash_id] =
 		kcalloc(hash_pool[session_id]->rp_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
 
@@ -883,6 +900,7 @@ int mvpu25_save_hash_info(uint32_t session_id,
 		return -ENOMEM;
 	}
 
+	kfree(hash_pool[session_id]->target_buf_new_base[hash_id]);
 	hash_pool[session_id]->target_buf_new_base[hash_id] =
 		kcalloc(hash_pool[session_id]->rp_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
 
@@ -894,6 +912,7 @@ int mvpu25_save_hash_info(uint32_t session_id,
 		return -ENOMEM;
 	}
 
+	kfree(hash_pool[session_id]->target_buf_new_offset[hash_id]);
 	hash_pool[session_id]->target_buf_new_offset[hash_id] =
 		kcalloc(hash_pool[session_id]->rp_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
 
@@ -905,6 +924,7 @@ int mvpu25_save_hash_info(uint32_t session_id,
 		return -ENOMEM;
 	}
 
+	kfree(hash_pool[session_id]->target_buf_old_map[hash_id]);
 	hash_pool[session_id]->target_buf_old_map[hash_id] =
 		kcalloc(hash_pool[session_id]->rp_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
 
@@ -916,6 +936,7 @@ int mvpu25_save_hash_info(uint32_t session_id,
 		return -ENOMEM;
 	}
 
+	kfree(hash_pool[session_id]->target_buf_new_map[hash_id]);
 	hash_pool[session_id]->target_buf_new_map[hash_id] =
 		kcalloc(hash_pool[session_id]->rp_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
 
@@ -949,11 +970,15 @@ bool mvpu25_get_hash_info(void *session,
 
 	if (*hash_id == 0xFFFFFFFF)
 		return false;
-	else if (*hash_id == hash_pool[*session_id]->hash_oldest)
-		hash_pool[*session_id]->hash_oldest++;
 
 	if (hash_pool[*session_id]->buf_num[*hash_id] != buf_num)
 		return false;
+
+	if (*hash_id == hash_pool[*session_id]->hash_oldest) {
+		hash_pool[*session_id]->hash_oldest++;
+		if (hash_pool[*session_id]->hash_oldest >= MAX_SAVE_HASH)
+			hash_pool[*session_id]->hash_oldest = 0;
+	}
 
 	return true;
 }
