@@ -946,6 +946,7 @@ REPLACE_MEM:
 		goto err_clear_hash;
 
 	ret = mvpu25_replace_mem(session_id, hash_id,
+					sec_buf_size,
 					sec_buf_attr,
 					algo_in_pool,
 					rp_skip_buf,
@@ -956,7 +957,8 @@ REPLACE_MEM:
 					target_buf_new_map,
 					target_buf_new_base,
 					target_buf_new_offset,
-					kreg_kva);
+					kreg_kva,
+					cmdbuf[MVPU_CMD_KREG_BASE_IDX].size);
 
 	if (ret != 0)
 		goto err_clear_hash;

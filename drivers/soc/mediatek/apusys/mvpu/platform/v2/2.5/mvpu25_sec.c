@@ -1070,11 +1070,17 @@ bool mvpu25_set_rp_skip_buf(uint32_t session_id,
 							uint32_t *sec_buf_attr,
 							uint32_t *rp_skip_buf)
 {
-	int i = 0;
+	u32 i = 0;
 	bool algo_all_same_buf = true;
 
 	if (mvpu_loglvl_sec >= APUSYS_MVPU_LOG_DBG)
 		pr_info("[MVPU][Sec] %s\n", __func__);
+
+	if (session_id >= MAX_SAVE_SESSION || hash_id >= MAX_SAVE_HASH ||
+	    !hash_pool[session_id] ||
+	    !hash_pool[session_id]->sec_chk_addr[hash_id] ||
+	    buf_num > hash_pool[session_id]->buf_num[hash_id])
+		return false;
 
 	for (i = 0; i < buf_num; i++) {
 		if (sec_buf_attr[i] != BUF_IO) {
@@ -1110,20 +1116,23 @@ int mvpu25_update_new_base_addr(bool algo_in_img,
 	uint32_t ker_img_cnt = 0;
 	uint32_t *target_pool_addr = NULL;
 	uint32_t target_pool_ofst = 0;
+	u32 pool_buf_num;
 	uint32_t *rp_buf_new_base;
 	uint32_t *rp_buf_new_map;
 
 	if (mvpu_loglvl_sec >= APUSYS_MVPU_LOG_DBG)
 		pr_info("[MVPU][Sec] %s\n", __func__);
 
-	target_pool_addr =
-		kcalloc(hash_pool[session_id]->buf_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
+	if (session_id >= MAX_SAVE_SESSION || hash_id >= MAX_SAVE_HASH ||
+	    !hash_pool[session_id] || !hash_pool[session_id]->hash_offset[hash_id])
+		return -EINVAL;
 
-	if (!target_pool_addr)
-		return -ENOMEM;
+	pool_buf_num = hash_pool[session_id]->buf_num[hash_id];
 
 #ifdef FULL_RP_INFO
 	if (algo_in_pool == true) {
+		if (rp_num > hash_pool[session_id]->rp_num[hash_id])
+			return -EINVAL;
 		rp_buf_new_base = hash_pool[session_id]->target_buf_new_base[hash_id];
 		rp_buf_new_map = hash_pool[session_id]->target_buf_new_map[hash_id];
 	} else {
@@ -1135,17 +1144,26 @@ int mvpu25_update_new_base_addr(bool algo_in_img,
 	rp_buf_new_map = target_buf_new_map;
 #endif
 
+	if (rp_num > 0 && (!rp_buf_new_base || !rp_buf_new_map))
+		return -EINVAL;
+
+	target_pool_addr =
+		kcalloc(pool_buf_num, sizeof(u32), GFP_KERNEL);
+
+	if (!target_pool_addr)
+		return -ENOMEM;
+
 	// update pool addr
-	for (cnt = 0; cnt < hash_pool[session_id]->buf_num[hash_id]; cnt++) {
+	for (cnt = 0; cnt < pool_buf_num; cnt++) {
 		if (rp_skip_buf[cnt] == 1)
 			continue;
 
 		if (algo_in_img && sec_buf_attr[cnt] == BUF_KERNEL) {
-			if (ker_img_cnt > ker_bin_num) {
+			if (ker_img_cnt >= ker_bin_num) {
 				pr_info("[MVPU][IMG] [ERROR] User's KNL buf num > mvpu_algo.img Kernel_*.bin num %d\n",
 							ker_bin_num);
 
-				ret = -1;
+				ret = -EINVAL;
 				goto END;
 			}
 
@@ -1174,6 +1192,12 @@ int mvpu25_update_new_base_addr(bool algo_in_img,
 
 	// update new base addr to pool addr with buf_map
 	for (cnt = 0; cnt < rp_num; cnt++) {
+		if (rp_buf_new_map[cnt] >= pool_buf_num) {
+			pr_err("[MVPU][Sec] invalid rp_buf_new_map[%u]: %u (max %u)\n",
+			       cnt, rp_buf_new_map[cnt], pool_buf_num);
+			ret = -EINVAL;
+			goto END;
+		}
 #ifdef MVPU_SEC_USE_MEM_POOL
 		if (rp_skip_buf[rp_buf_new_map[cnt]] == 1)
 			continue;
@@ -1188,7 +1212,7 @@ int mvpu25_update_new_base_addr(bool algo_in_img,
 #endif
 
 		if (mvpu_loglvl_sec >= APUSYS_MVPU_LOG_ALL)
-			pr_info("[MVPU][Sec] update target_buf_new_base[%02d]: 0x%08x\n",
+			pr_info("[MVPU][Sec] update target_buf_new_base[%02u]: 0x%08x\n",
 					cnt, rp_buf_new_base[cnt]);
 	}
 
@@ -1200,6 +1224,7 @@ END:
 
 int mvpu25_replace_mem(uint32_t session_id,
 					uint32_t hash_id,
+					uint32_t *sec_buf_size,
 					uint32_t *sec_buf_attr,
 					bool algo_in_pool,
 					uint32_t *rp_skip_buf,
@@ -1210,16 +1235,19 @@ int mvpu25_replace_mem(uint32_t session_id,
 					uint32_t *target_buf_new_map,
 					uint32_t *target_buf_new_base,
 					uint32_t *target_buf_new_offset,
-					void *kreg_kva)
+					void *kreg_kva,
+					uint32_t kreg_size)
 {
 	int ret = 0;
-	int cnt = 0;
+	u32 cnt = 0;
 
 	// get *kva
 	void *buf_ptr_base;
 	void *buf_ptr;
 	uint32_t target_pool_ofst = 0;
-	uint32_t pool_size = 0;
+	u32 pool_limit;
+	u32 pool_size;
+	u32 pool_buf_num;
 
 	uint32_t *rp_buf_old_map;
 	uint32_t *rp_buf_old_base;
@@ -1242,19 +1270,12 @@ int mvpu25_replace_mem(uint32_t session_id,
 		return -EINVAL;
 
 	pool_size = hash_pool[session_id]->hash_pool_size[hash_id];
-
-	ret_dma_buf_vmap = dma_buf_vmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
-	buf_ptr_base = sys_map.vaddr;
-
-	if ((ret_dma_buf_vmap != 0) || (!buf_ptr_base)) {
-		pr_info("[MVPU][Sec] buf_ptr_base kva map failed\n");
-		return -ENOMEM;
-	}
-
-	buf_ptr = buf_ptr_base;
+	pool_buf_num = hash_pool[session_id]->buf_num[hash_id];
 
 #ifdef FULL_RP_INFO
 	if (algo_in_pool == true) {
+		if (rp_num > hash_pool[session_id]->rp_num[hash_id])
+			return -EINVAL;
 		rp_buf_old_map = hash_pool[session_id]->target_buf_old_map[hash_id];
 		rp_buf_old_base = hash_pool[session_id]->target_buf_old_base[hash_id];
 		rp_buf_old_offset = hash_pool[session_id]->target_buf_old_offset[hash_id];
@@ -1278,25 +1299,80 @@ int mvpu25_replace_mem(uint32_t session_id,
 	rp_buf_new_offset = target_buf_new_offset;
 #endif
 
+	if (rp_num > 0 &&
+	    (!rp_buf_old_map || !rp_buf_old_base || !rp_buf_old_offset ||
+	     !rp_buf_new_map || !rp_buf_new_base || !rp_buf_new_offset))
+		return -EINVAL;
+
+	ret_dma_buf_vmap = dma_buf_vmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
+	buf_ptr_base = sys_map.vaddr;
+
+	if (ret_dma_buf_vmap || !buf_ptr_base) {
+		pr_info("[MVPU][Sec] buf_ptr_base kva map failed\n");
+		return -ENOMEM;
+	}
+
+	buf_ptr = buf_ptr_base;
+
 	//cache sync
 	dma_buf_begin_cpu_access(hash_pool[session_id]->hash_dma_buf[hash_id], DMA_TO_DEVICE);
 
 	for (cnt = 0; cnt < rp_num; cnt++) {
+		if (rp_buf_new_map[cnt] >= pool_buf_num ||
+		    rp_buf_old_map[cnt] >= pool_buf_num) {
+			pr_err("[MVPU][Sec] invalid rp map[%u]: new %u, old %u (max %u)\n",
+			       cnt, rp_buf_new_map[cnt], rp_buf_old_map[cnt],
+			       pool_buf_num);
+			ret = -EINVAL;
+			goto out_unmap;
+		}
+
 		if (rp_skip_buf[rp_buf_new_map[cnt]] == 1)
 			continue;
 
 #ifndef MVPU_SEC_KREG_IN_POOL
 		// get addr kva
 		if (rp_buf_old_base[cnt] == 0) {
+			if (!kreg_kva ||
+			    (u64)rp_buf_old_offset[cnt] + sizeof(u32) > kreg_size) {
+				pr_err("[MVPU][Sec] rp[%u] out of kreg bounds: offset 0x%x, kreg_size 0x%x\n",
+				       cnt, rp_buf_old_offset[cnt], kreg_size);
+				ret = -EINVAL;
+				goto out_unmap;
+			}
 			buf_ptr = (void *)((uintptr_t)kreg_kva + rp_buf_old_offset[cnt]);
 		} else {
+			if (sec_buf_attr[rp_buf_old_map[cnt]] != BUF_NORMAL &&
+			    sec_buf_attr[rp_buf_old_map[cnt]] != BUF_RINGBUFFER) {
+				pr_err("[MVPU][Sec] rp[%u] invalid old buf attr %u for buf %u\n",
+				       cnt, sec_buf_attr[rp_buf_old_map[cnt]],
+				       rp_buf_old_map[cnt]);
+				ret = -EINVAL;
+				goto out_unmap;
+			}
+
+			if ((u64)rp_buf_old_offset[cnt] + sizeof(u32) >
+			    sec_buf_size[rp_buf_old_map[cnt]]) {
+				pr_err("[MVPU][Sec] rp[%u] out of source bounds: offset 0x%x, buf_size 0x%x\n",
+				       cnt, rp_buf_old_offset[cnt],
+				       sec_buf_size[rp_buf_old_map[cnt]]);
+				ret = -EINVAL;
+				goto out_unmap;
+			}
+
 			target_pool_ofst =
 				hash_pool[session_id]
 					->hash_offset[hash_id][rp_buf_old_map[cnt]];
-
-			if ((u64)target_pool_ofst + rp_buf_old_offset[cnt] + sizeof(uint32_t) > pool_size) {
-				pr_err("[MVPU][Sec] rp[%d] out of pool bounds: pool_ofst 0x%x, old_ofst 0x%x, pool_size 0x%x\n",
-				       cnt, target_pool_ofst, rp_buf_old_offset[cnt], pool_size);
+			pool_limit = (rp_buf_old_map[cnt] + 1 < pool_buf_num) ?
+				min(hash_pool[session_id]
+					->hash_offset[hash_id][rp_buf_old_map[cnt] + 1],
+				    pool_size) :
+				pool_size;
+			if ((u64)target_pool_ofst + rp_buf_old_offset[cnt] +
+			    sizeof(u32) > pool_limit) {
+				pr_err("[MVPU][Sec] rp[%u] out of pool bounds: pool_ofst 0x%x, offset 0x%x, pool_limit 0x%x\n",
+				       cnt, target_pool_ofst, rp_buf_old_offset[cnt],
+				       pool_limit);
 				ret = -EINVAL;
 				goto out_unmap;
 			}
@@ -1306,13 +1382,37 @@ int mvpu25_replace_mem(uint32_t session_id,
 								+ rp_buf_old_offset[cnt]);
 		}
 #else
+		if (sec_buf_attr[rp_buf_old_map[cnt]] != BUF_NORMAL &&
+		    sec_buf_attr[rp_buf_old_map[cnt]] != BUF_RINGBUFFER) {
+			pr_err("[MVPU][Sec] rp[%u] invalid old buf attr %u for buf %u\n",
+			       cnt, sec_buf_attr[rp_buf_old_map[cnt]],
+			       rp_buf_old_map[cnt]);
+			ret = -EINVAL;
+			goto out_unmap;
+		}
+
+		if ((u64)rp_buf_old_offset[cnt] + sizeof(u32) >
+		    sec_buf_size[rp_buf_old_map[cnt]]) {
+			pr_err("[MVPU][Sec] rp[%u] out of source bounds: offset 0x%x, buf_size 0x%x\n",
+			       cnt, rp_buf_old_offset[cnt],
+			       sec_buf_size[rp_buf_old_map[cnt]]);
+			ret = -EINVAL;
+			goto out_unmap;
+		}
+
 		target_pool_ofst =
 				hash_pool[session_id]
 					->hash_offset[hash_id][rp_buf_old_map[cnt]];
-
-		if ((u64)target_pool_ofst + rp_buf_old_offset[cnt] + sizeof(uint32_t) > pool_size) {
-			pr_err("[MVPU][Sec] rp[%d] out of pool bounds: pool_ofst 0x%x, old_ofst 0x%x, pool_size 0x%x\n",
-			       cnt, target_pool_ofst, rp_buf_old_offset[cnt], pool_size);
+		pool_limit = (rp_buf_old_map[cnt] + 1 < pool_buf_num) ?
+			min(hash_pool[session_id]
+				->hash_offset[hash_id][rp_buf_old_map[cnt] + 1],
+			    pool_size) :
+			pool_size;
+		if ((u64)target_pool_ofst + rp_buf_old_offset[cnt] +
+		    sizeof(u32) > pool_limit) {
+			pr_err("[MVPU][Sec] rp[%u] out of pool bounds: pool_ofst 0x%x, offset 0x%x, pool_limit 0x%x\n",
+			       cnt, target_pool_ofst, rp_buf_old_offset[cnt],
+			       pool_limit);
 			ret = -EINVAL;
 			goto out_unmap;
 		}
@@ -1323,11 +1423,12 @@ int mvpu25_replace_mem(uint32_t session_id,
 #endif
 
 		if (mvpu_loglvl_sec >= APUSYS_MVPU_LOG_ALL) {
-			pr_info("[MVPU][Sec] DRV rp cnt %03d, replace *[0x%llx + 0x%08x] from 0x%08x to [0x%08x + 0x%08x]\n",
+			pr_info("[MVPU][Sec] DRV rp cnt %03u, replace *[0x%llx + 0x%08x] from 0x%08x to [0x%08x + 0x%08x]\n",
 					cnt,
 #ifndef MVPU_SEC_KREG_IN_POOL
 					(rp_buf_old_base[cnt] == 0) ?
-						((uintptr_t)kreg_kva):(rp_buf_old_base[cnt]),
+						((unsigned long long)(uintptr_t)kreg_kva) :
+						(unsigned long long)rp_buf_old_base[cnt],
 #else
 					(unsigned long long)rp_buf_old_base[cnt],
 #endif

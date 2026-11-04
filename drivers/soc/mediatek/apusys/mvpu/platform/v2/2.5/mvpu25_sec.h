@@ -276,6 +276,7 @@ int mvpu25_update_new_base_addr(bool algo_in_img,
 
 int mvpu25_replace_mem(uint32_t session_id,
 					uint32_t hash_id,
+					uint32_t *sec_buf_size,
 					uint32_t *mem_is_kernel,
 					bool algo_in_pool,
 					uint32_t *rp_skip_buf,
@@ -286,7 +287,8 @@ int mvpu25_replace_mem(uint32_t session_id,
 					uint32_t *target_buf_new_map,
 					uint32_t *target_buf_new_base,
 					uint32_t *target_buf_new_offset,
-					void *kreg_kva);
+					void *kreg_kva,
+					uint32_t kreg_size);
 
 int mvpu25_replace_kerarg(void *session,
 					uint32_t session_id,
