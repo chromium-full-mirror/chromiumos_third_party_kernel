@@ -580,7 +580,7 @@ int mvpu25_update_hash_pool(void *session,
 	uint32_t cnt = 0;
 	uint32_t buf_size = 0;
 	uint32_t buf_ofst = 0;
-	uint64_t pool_size_acc = 0;
+	u64 pool_size = 0;
 	uint32_t pool_end_iova = 0;
 	void *p_buf;
 	void *cp_buff;
@@ -593,14 +593,31 @@ int mvpu25_update_hash_pool(void *session,
 	if (mvpu_loglvl_sec >= APUSYS_MVPU_LOG_DBG)
 		pr_info("[MVPU][Sec] %s\n", __func__);
 
+	if (session_id >= MAX_SAVE_SESSION || hash_id >= MAX_SAVE_HASH ||
+	    !hash_pool[session_id])
+		return -EINVAL;
+
+	/* count buf size */
+	for (cnt = 0; cnt < buf_num; cnt++) {
+		if (sec_buf_attr[cnt] != BUF_IO) {
+			pool_size += ALIGN((u64)sec_buf_size[cnt], MVPU_ADDR_ALIGN);
+			if (pool_size > UINT_MAX) {
+				pr_info("[MVPU][Sec] hash_pool_size overflow\n");
+				return -EINVAL;
+			}
+		}
+	}
+
+	// set MPU region size
+	pool_size = ALIGN(pool_size, MVPU_MPU_SIZE);
+	if (!pool_size || pool_size > UINT_MAX) {
+		pr_info("[MVPU][Sec] invalid hash_pool_size: 0x%llx\n", pool_size);
+		return -EINVAL;
+	}
+
 	hash_pool[session_id]->buf_num[hash_id] = buf_num;
 	hash_pool[session_id]->hash_list[hash_id] = batch_name_hash;
-
-#ifdef MVPU_SEC_USE_OLDEST_HASH_ID
-	hash_pool[session_id]->hash_oldest++;
-	if (hash_pool[session_id]->hash_oldest >= MAX_SAVE_HASH)
-		hash_pool[session_id]->hash_oldest = 0;
-#endif
+	hash_pool[session_id]->hash_pool_size[hash_id] = (u32)pool_size;
 
 	hash_pool[session_id]->dma_heap[hash_id] = dma_heap_find("system");
 
@@ -608,32 +625,6 @@ int mvpu25_update_hash_pool(void *session,
 		pr_info("[MVPU][Sec] heap find fail\n");
 		return -ENODEV;
 	}
-
-	// count buf size, accumulate in u64 so sec_buf_size[] cannot wrap the total
-	for (cnt = 0; cnt < hash_pool[session_id]->buf_num[hash_id]; cnt++) {
-		if (sec_buf_attr[cnt] != BUF_IO) {
-			// alignment
-			pool_size_acc +=
-				(((u64)sec_buf_size[cnt] + MVPU_ADDR_ALIGN - 1)
-					/MVPU_ADDR_ALIGN)
-					*MVPU_ADDR_ALIGN;
-		}
-	}
-
-	// set MPU region size
-	pool_size_acc =
-		((pool_size_acc + MVPU_MPU_SIZE - 1)
-			/MVPU_MPU_SIZE)
-			*MVPU_MPU_SIZE;
-
-	// hash_pool_size[] is u32, reject before truncation
-	if (pool_size_acc == 0 || pool_size_acc > U32_MAX) {
-		pr_err("[MVPU][Sec] hash pool size out of range: 0x%llx\n",
-			(unsigned long long)pool_size_acc);
-		return -EINVAL;
-	}
-
-	hash_pool[session_id]->hash_pool_size[hash_id] = (uint32_t)pool_size_acc;
 
 	hash_pool[session_id]->hash_dma_buf[hash_id] =
 		dma_heap_buffer_alloc(hash_pool[session_id]->dma_heap[hash_id],
@@ -719,6 +710,10 @@ int mvpu25_update_hash_pool(void *session,
 			case BUF_NORMAL:
 			case BUF_RINGBUFFER:
 				if (sec_chk_addr[cnt] != MVPU_CMD_BUFF_ADDR) {
+					if (!mvpu25_mem_use_iova(sec_chk_addr[cnt])) {
+						ret = -EINVAL;
+						goto out_unmap;
+					}
 					buf_kva = apusys_mem_query_kva_by_sess(session,
 									sec_chk_addr[cnt]);
 					if (buf_kva == NULL) {
@@ -750,6 +745,10 @@ int mvpu25_update_hash_pool(void *session,
 				break;
 			case BUF_KERNEL:
 				if (!algo_in_img) {
+					if (!mvpu25_mem_use_iova(sec_chk_addr[cnt])) {
+						ret = -EINVAL;
+						goto out_unmap;
+					}
 					buf_kva = apusys_mem_query_kva_by_sess(session,
 									sec_chk_addr[cnt]);
 					if (buf_kva == NULL) {
@@ -787,8 +786,8 @@ int mvpu25_update_hash_pool(void *session,
 			}
 
 			if (copy_to_pool) {
-				if ((u64)buf_ofst + buf_size >
-					hash_pool[session_id]->hash_pool_size[hash_id]) {
+				if ((u64)buf_ofst + ALIGN((u64)buf_size, MVPU_ADDR_ALIGN) >
+				    pool_size) {
 					pr_err("[MVPU][Sec] buf[%d] out of pool bounds: ofst 0x%x, size 0x%x, pool_size 0x%x\n",
 						cnt, buf_ofst, buf_size,
 						hash_pool[session_id]->hash_pool_size[hash_id]);
@@ -799,9 +798,7 @@ int mvpu25_update_hash_pool(void *session,
 				memcpy(cp_buff, buf_kva, buf_size);
 
 				//alignment
-				buf_size = (((buf_size) + MVPU_ADDR_ALIGN - 1)
-							/MVPU_ADDR_ALIGN)
-							*MVPU_ADDR_ALIGN;
+				buf_size = ALIGN(buf_size, MVPU_ADDR_ALIGN);
 
 				//next buf
 				buf_ofst += buf_size;
@@ -832,6 +829,15 @@ out_unmap:
 
 	if (p_buf)
 		dma_buf_vunmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
+
+#ifdef MVPU_SEC_USE_OLDEST_HASH_ID
+	/* only advance once the slot is fully set up */
+	if (!ret) {
+		hash_pool[session_id]->hash_oldest++;
+		if (hash_pool[session_id]->hash_oldest >= MAX_SAVE_HASH)
+			hash_pool[session_id]->hash_oldest = 0;
+	}
+#endif
 
 	return ret;
 }
