@@ -3061,7 +3061,7 @@ void kbase_mmu_disable(struct kbase_context *kctx)
 	lockdep_assert_held(&kctx->kbdev->hwaccess_lock);
 
 	op_param.vpfn = 0;
-	op_param.nr = ~0U;
+	op_param.nr = 1ULL << (KBASE_LOCK_REGION_MAX_SIZE_LOG2 - PAGE_SHIFT);
 	op_param.op = KBASE_MMU_OP_FLUSH_MEM;
 	op_param.kctx_id = kctx->id;
 	op_param.mmu_sync_info = mmu_sync_info;
@@ -4158,7 +4158,7 @@ int kbase_mmu_migrate_pgd_page(struct tagged_addr old_pgd_phys, struct tagged_ad
 		if (kbdev->pm.backend.gpu_ready && mmut->kctx->as_nr >= 0) {
 			struct kbase_mmu_hw_op_param op_param = {
 				.vpfn = 0,
-				.nr = ~0U,
+				.nr = 1ULL << (KBASE_LOCK_REGION_MAX_SIZE_LOG2 - PAGE_SHIFT),
 				.flush_skip_levels = 0,
 				.op = KBASE_MMU_OP_FLUSH_PT,
 				.kctx_id = mmut->kctx->id,
