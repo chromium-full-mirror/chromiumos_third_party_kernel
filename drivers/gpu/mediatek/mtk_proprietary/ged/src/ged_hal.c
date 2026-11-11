@@ -602,9 +602,10 @@ static ssize_t target_fps_vsync_store(struct kobject *kobj,
 		if (scnprintf(acBuffer, GED_SYSFS_MAX_BUFF_SIZE, "%s", buf)) {
 			if (kstrtoint(acBuffer, 0, &i32Value) == 0) {
 				if (i32Value & SET_MAIN_HEAD_MASK) {
-					ged_kpi_hint_frame_info(&infoOut);
-					ged_kpi_set_target_FPS_api(infoOut.mainHead_BQ_ID,
-						i32Value & 0xFF, 0);
+					if (ged_kpi_hint_frame_info(&infoOut) == GED_OK)
+						ged_kpi_set_target_FPS_api(
+							infoOut.mainHead_BQ_ID,
+							i32Value & 0xFF, 0);
 				} else if (i32Value > 0) {
 					ged_kpi_set_target_FPS_api(0, i32Value, 0);
 				}

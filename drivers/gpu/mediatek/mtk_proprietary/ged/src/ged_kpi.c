@@ -7,6 +7,7 @@
 #include <linux/jiffies.h>
 #include <linux/workqueue.h>
 #include <linux/atomic.h>
+#include <linux/cleanup.h>
 #include <linux/module.h>
 #include <linux/version.h>
 #include <ged_kpi.h>
@@ -346,7 +347,7 @@ static struct workqueue_struct *g_FenceWorkQueue;
 
 static GED_HASHTABLE_HANDLE gs_hashtable;
 
-static spinlock_t gs_hashtableLock;
+static DEFINE_SPINLOCK(gs_hashtableLock);
 
 static struct GED_KPI g_asKPI[GED_KPI_TOTAL_ITEMS];
 static int g_i32Pos;
@@ -1360,7 +1361,6 @@ static void ged_kpi_set_fallback_mode(struct GED_KPI_HEAD *psHead)
 	g_is_multiproducer = false;
 	ged_hashtable_iterator(gs_hashtable,
 		ged_kpi_check_other_producer_func, (void *) &psHead->ullWnd);
-	spin_unlock_irqrestore(&gs_hashtableLock, ulIRQFlags);
 
 	/*main_head first init*/
 	if (main_head == NULL)
@@ -1393,6 +1393,7 @@ static void ged_kpi_set_fallback_mode(struct GED_KPI_HEAD *psHead)
 		else
 			same_times += 1;
 	}
+	spin_unlock_irqrestore(&gs_hashtableLock, ulIRQFlags);
 	/*prevent overflow*/
 	if (same_times > GED_KPI_MAX_SWITCH_COUNT)
 		same_times = GED_KPI_MAX_SWITCH_COUNT;
@@ -1565,10 +1566,15 @@ static void ged_kpi_work_cb(struct work_struct *psWork)
 
 			if (psHead->i32Count < 1
 				&& (psHead->sList.next == &(psHead->sList))) {
+				spin_lock_irqsave(&gs_hashtableLock, ulIRQFlags);
+				/*
+				 * Clear main_head under gs_hashtableLock so that
+				 * readers outside of this workqueue, which take the
+				 * same lock, can never observe a main_head that is
+				 * about to be freed below.
+				 */
 				if (psHead == main_head)
 					main_head = NULL;
-
-				spin_lock_irqsave(&gs_hashtableLock, ulIRQFlags);
 				ged_kpi_remove_head(ulID);
 				ged_hashtable_remove(gs_hashtable, (unsigned long)ulID);
 				spin_unlock_irqrestore(&gs_hashtableLock, ulIRQFlags);
@@ -2498,17 +2504,26 @@ void ged_kpi_get_latest_perf_state(long long *t_cpu_remained,
 						long *t_gpu_target)
 {
 #ifdef MTK_GED_KPI
-	if (t_cpu_remained != NULL && main_head != NULL &&
+	/*
+	 * Exposed via ged_get_latest_perf_state() and callable outside of
+	 * the ged_kpi workqueue that frees heads; hold gs_hashtableLock so
+	 * main_head cannot be freed while it is dereferenced.
+	 */
+	guard(spinlock_irqsave)(&gs_hashtableLock);
+	if (!main_head)
+		return;
+
+	if (t_cpu_remained != NULL &&
 		!(main_head->t_cpu_remained < (-1)*SCREEN_IDLE_PERIOD))
 		*t_cpu_remained = main_head->t_cpu_remained;
 
-	if (t_gpu_remained != NULL && main_head != NULL &&
+	if (t_gpu_remained != NULL &&
 		!(main_head->t_gpu_remained < (-1)*SCREEN_IDLE_PERIOD))
 		*t_gpu_remained = main_head->t_gpu_remained;
 
-	if (t_cpu_target != NULL && main_head != NULL)
+	if (t_cpu_target != NULL)
 		*t_cpu_target = main_head->t_cpu_target;
-	if (t_gpu_target != NULL && main_head != NULL)
+	if (t_gpu_target != NULL)
 		*t_gpu_target = main_head->t_gpu_target;
 #endif /* MTK_GED_KPI */
 }
@@ -2807,7 +2822,6 @@ GED_ERROR ged_kpi_system_init(void)
 		for (i = 0; i < GED_KPI_TOTAL_ITEMS; i++)
 			g_asKPI[i].ullWnd = 0x0 - 1;
 		gs_hashtable = ged_hashtable_create(10);
-		spin_lock_init(&gs_hashtableLock);
 
 		return gs_hashtable ? GED_OK : GED_ERROR_FAIL;
 	}
@@ -2823,6 +2837,8 @@ void ged_kpi_system_exit(void)
 	unsigned long ulIRQFlags;
 
 	spin_lock_irqsave(&gs_hashtableLock, ulIRQFlags);
+	/* All heads are freed below; do not leave main_head dangling. */
+	main_head = NULL;
 	ged_hashtable_iterator_delete(gs_hashtable,
 		ged_kpi_iterator_delete_func, NULL);
 	spin_unlock_irqrestore(&gs_hashtableLock, ulIRQFlags);
@@ -3175,10 +3191,13 @@ void ged_kpi_update_t_gpu_latest_uncompleted(void)
 
 int ged_kpi_get_main_bq_uncomplete_count(void)
 {
-	if (main_head)
-		return main_head->i32Gpu_uncompleted;
-	else
-		return -1;
+	/*
+	 * Called from GPU DVFS context, outside of the ged_kpi workqueue that
+	 * frees heads; hold gs_hashtableLock so main_head cannot be freed
+	 * while it is dereferenced.
+	 */
+	guard(spinlock_irqsave)(&gs_hashtableLock);
+	return main_head ? main_head->i32Gpu_uncompleted : -1;
 }
 
 unsigned long long ged_kpi_get_fb_timestamp(void)
@@ -3252,14 +3271,33 @@ GED_ERROR ged_kpi_hint_frame_info(
 	struct GED_BRIDGE_OUT_HINT_FRAME_INFO *out)
 {
 #ifdef MTK_GED_KPI
+	GED_ERROR ret = GED_ERROR_FAIL;
+
 	if (out == NULL)
 		return GED_ERROR_FAIL;
 
-	out->eError = GED_OK;
-	out->mainHead_fps_v = main_head->target_fps_v;
-	out->mainHead_fps_gpu = main_head->t_gpu_fps;
-	out->mainHead_BQ_ID = main_head->ullWnd;
-	return GED_OK;
+	out->mainHead_fps_v = 0;
+	out->mainHead_fps_gpu = 0;
+	out->mainHead_BQ_ID = 0;
+
+	/*
+	 * Reachable from userspace via the /proc/ged ioctl. main_head is NULL
+	 * until the first frame is tracked and is cleared and freed by the
+	 * ged_kpi workqueue when its head is evicted. Hold gs_hashtableLock
+	 * (which the free path also takes) and NULL-check it, so this never
+	 * dereferences a NULL or freed head and copies it to userspace.
+	 */
+	scoped_guard(spinlock_irqsave, &gs_hashtableLock) {
+		if (main_head) {
+			out->mainHead_fps_v = main_head->target_fps_v;
+			out->mainHead_fps_gpu = main_head->t_gpu_fps;
+			out->mainHead_BQ_ID = main_head->ullWnd;
+			ret = GED_OK;
+		}
+	}
+
+	out->eError = ret;
+	return ret;
 #else
 	return GED_OK;
 #endif /* MTK_GED_KPI */
