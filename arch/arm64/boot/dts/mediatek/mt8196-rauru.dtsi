@@ -1372,6 +1372,7 @@ spi_ap_fp: &spi5 {
 
 &xhci0 {
 	vbus-supply = <&pp5000_usb>;
+	vusb33-supply = <&mt6373_vusb>;
 	usb2-lpm-disable;
 
 	status = "okay";
@@ -1379,6 +1380,7 @@ spi_ap_fp: &spi5 {
 
 &xhci1 {
 	vbus-supply = <&mt6373_vcn33_1>;
+	vusb33-supply = <&mt6373_vusb>;
 	usb2-lpm-disable;
 
 	status = "okay";
