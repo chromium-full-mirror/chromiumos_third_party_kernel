@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note
 #
-# (C) COPYRIGHT 2012-2024 ARM Limited. All rights reserved.
+# (C) COPYRIGHT 2012-2025 ARM Limited. All rights reserved.
 #
 # This program is free software and is provided to you under the terms of the
 # GNU General Public License version 2 as published by the Free Software
@@ -23,8 +23,6 @@ menuconfig MALI_MTK
 	depends on ARM64
 	depends on !MALI && MALI!=m
 	depends on MTK_GPU_SUPPORT
-	select GPU_TRACEPOINTS if ANDROID
-	select DMA_SHARED_BUFFER
 	select PM_DEVFREQ
 	select DEVFREQ_THERMAL
 	select FW_LOADER
@@ -77,13 +75,6 @@ config MALI_MTK_NO_MALI_DEFAULT_GPU
 	help
 	  This option sets the default GPU to identify as for No Mali builds.
 
-config MALI_MTK_IS_FPGA
-	bool "Enable build of Mali kernel driver for FPGA"
-	depends on MALI_MTK
-	default n
-	help
-	  This is the default HW backend.
-
 menu "Platform specific options"
 source "$(MALI_MTK_KCONFIG_EXT_PREFIX)drivers/gpu/mediatek/arm/mali/platform/Kconfig"
 endmenu
@@ -91,7 +82,7 @@ endmenu
 config MALI_MTK_CSF_SUPPORT
 	bool "Enable Mali CSF based GPU support"
 	depends on MALI_MTK
-	default n
+	default y
 	help
 	  Enables support for CSF based GPUs.
 
@@ -130,17 +121,6 @@ config MALI_MTK_ENABLE_TRACE
 	help
 	  Enables tracing in kbase. Trace log available through
 	  the "mali_trace" debugfs file, when the CONFIG_DEBUG_FS is enabled
-
-config MALI_MTK_ARBITER_SUPPORT
-	bool "Enable arbiter support for Mali"
-	depends on MALI_MTK
-	default n
-	help
-	  Enable support for the arbiter interface in the driver.
-	  This allows an external arbiter to manage driver access
-	  to GPU hardware in a virtualized environment
-
-	  If unsure, say N.
 
 config MALI_MTK_DMA_BUF_MAP_ON_DEMAND
 	bool "Enable map imported dma-bufs on demand"
@@ -197,8 +177,8 @@ config MALI_MTK_LARGE_PAGE_SUPPORT
 
 	 If in doubt, say Y.
 
-config MALI_MTK_PAGE_MIGRATION_SUPPORT
-	bool "Enable support for page migration"
+config MALI_MTK_PAGE_MIGRATION
+	bool "Support for page migration"
 	depends on MALI_MTK && MALI_MTK_EXPERT
 	default n
 	help
@@ -337,18 +317,6 @@ config MALI_MTK_JOB_DUMP
 comment "Workarounds"
 	depends on MALI_MTK && MALI_MTK_EXPERT
 
-config MALI_MTK_PWRSOFT_765
-	bool "Enable workaround for PWRSOFT-765"
-	depends on MALI_MTK && MALI_MTK_EXPERT
-	default n
-	help
-	  PWRSOFT-765 fixes devfreq cooling devices issues. The fix was merged
-	  in kernel v4.10, however if backported into the kernel then this
-	  option must be manually selected.
-
-	  If using kernel >= v4.10 then say N, otherwise if devfreq cooling
-	  changes have been backported say Y to avoid compilation errors.
-
 config MALI_MTK_HW_ERRATA_1485982_NOT_AFFECTED
 	bool "Disable workaround for KBASE_HW_ISSUE_GPU2017_1336"
 	depends on MALI_MTK && MALI_MTK_EXPERT
@@ -373,15 +341,6 @@ config MALI_MTK_HW_ERRATA_1485982_USE_CLOCK_ALTERNATIVE
 	  slowest clock will be selected.
 
 endif
-
-config MALI_MTK_ARBITRATION
-	tristate "Enable Virtualization reference code"
-	depends on MALI_MTK
-	default n
-	help
-	  Enables the build of several reference modules used in the reference
-	  virtualization setup for Mali
-	  If unsure, say N.
 
 config MALI_MTK_TRACE_POWER_GPU_WORK_PERIOD
 	bool "Enable per-application GPU metrics tracepoints"

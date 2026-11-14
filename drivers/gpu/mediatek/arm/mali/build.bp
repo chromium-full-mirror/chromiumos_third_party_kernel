@@ -35,9 +35,27 @@ bob_defaults {
             "CONFIG_GPU_HWVER={{.hwver}}",
         ],
     },
-    gpu_has_csf: {
-        kbuild_options: ["CONFIG_MALI_MTK_CSF_SUPPORT=y"],
-    },
+    kbuild_options: [
+        "CONFIG_MALI_MTK_CSF_SUPPORT=y",
+        "CONFIG_MALI_MTK_PLATFORM_NAME={{.mali_mtk_platform_name}}",
+        "MALI_CUSTOMER_RELEASE={{.release}}",
+        "MALI_UNIT_TEST={{.unit_test_code}}",
+        "MALI_JIT_PRESSURE_LIMIT_BASE={{.jit_pressure_limit_base}}",
+
+        // Start of CS experimental features definitions.
+        // If there is nothing below, definition should be added as follows:
+        // "MALI_EXPERIMENTAL_FEATURE={{.experimental_feature}}"
+        // experimental_feature above comes from Mconfig in
+        // <ddk_root>/product/base/
+        // However, in Mconfig, experimental_feature should be looked up (for
+        // similar explanation to this one) as ALLCAPS, i.e.
+        // EXPERIMENTAL_FEATURE.
+        //
+        // IMPORTANT: MALI_CS_EXPERIMENTAL should NEVER be defined below as it
+        // is an umbrella feature that would be open for inappropriate use
+        // (catch-all for experimental CS code without separating it into
+        // different features).
+    ],
     mali_mtk_devfreq: {
         kbuild_options: ["CONFIG_MALI_MTK_DEVFREQ=y"],
     },
@@ -50,17 +68,11 @@ bob_defaults {
     mali_mtk_enable_trace: {
         kbuild_options: ["CONFIG_MALI_MTK_ENABLE_TRACE=y"],
     },
-    mali_mtk_arbiter_support: {
-        kbuild_options: ["CONFIG_MALI_MTK_ARBITER_SUPPORT=y"],
-    },
     mali_mtk_dma_buf_map_on_demand: {
         kbuild_options: ["CONFIG_MALI_MTK_DMA_BUF_MAP_ON_DEMAND=y"],
     },
     mali_mtk_dma_buf_legacy_compat: {
         kbuild_options: ["CONFIG_MALI_MTK_DMA_BUF_LEGACY_COMPAT=y"],
-    },
-    mali_mtk_page_migration_support: {
-        kbuild_options: ["CONFIG_MALI_MTK_PAGE_MIGRATION_SUPPORT=y"],
     },
     mali_mtk_large_page_support: {
         kbuild_options: ["CONFIG_MALI_MTK_LARGE_PAGE_SUPPORT=y"],
@@ -89,9 +101,6 @@ bob_defaults {
     cinstr_vector_dump: {
         kbuild_options: ["CONFIG_MALI_MTK_VECTOR_DUMP=y"],
     },
-    cinstr_gwt: {
-        kbuild_options: ["CONFIG_MALI_MTK_CINSTR_GWT=y"],
-    },
     cinstr_primary_hwc: {
         kbuild_options: ["CONFIG_MALI_MTK_PRFCNT_SET_PRIMARY=y"],
     },
@@ -107,17 +116,11 @@ bob_defaults {
     mali_mtk_job_dump: {
         kbuild_options: ["CONFIG_MALI_MTK_JOB_DUMP"],
     },
-    mali_mtk_pwrsoft_765: {
-        kbuild_options: ["CONFIG_MALI_MTK_PWRSOFT_765=y"],
-    },
     mali_mtk_hw_errata_1485982_not_affected: {
         kbuild_options: ["CONFIG_MALI_MTK_HW_ERRATA_1485982_NOT_AFFECTED=y"],
     },
     mali_mtk_hw_errata_1485982_use_clock_alternative: {
         kbuild_options: ["CONFIG_MALI_MTK_HW_ERRATA_1485982_USE_CLOCK_ALTERNATIVE=y"],
-    },
-    mali_mtk_is_fpga: {
-        kbuild_options: ["CONFIG_MALI_MTK_IS_FPGA=y"],
     },
     mali_mtk_coresight: {
         kbuild_options: ["CONFIG_MALI_MTK_CORESIGHT=y"],
@@ -131,28 +134,6 @@ bob_defaults {
     mali_mtk_fw_trace_mode_auto_discard: {
         kbuild_options: ["CONFIG_MALI_MTK_FW_TRACE_MODE_AUTO_DISCARD=y"],
     },
-    kbuild_options: [
-        "CONFIG_MALI_MTK_PLATFORM_NAME={{.mali_mtk_platform_name}}",
-        "MALI_CUSTOMER_RELEASE={{.release}}",
-        "MALI_UNIT_TEST={{.unit_test_code}}",
-        "MALI_USE_CSF={{.gpu_has_csf}}",
-        "MALI_JIT_PRESSURE_LIMIT_BASE={{.jit_pressure_limit_base}}",
-
-        // Start of CS experimental features definitions.
-        // If there is nothing below, definition should be added as follows:
-        // "MALI_EXPERIMENTAL_FEATURE={{.experimental_feature}}"
-        // experimental_feature above comes from Mconfig in
-        // <ddk_root>/product/base/
-        // However, in Mconfig, experimental_feature should be looked up (for
-        // similar explanation to this one) as ALLCAPS, i.e.
-        // EXPERIMENTAL_FEATURE.
-        //
-        // IMPORTANT: MALI_CS_EXPERIMENTAL should NEVER be defined below as it
-        // is an umbrella feature that would be open for inappropriate use
-        // (catch-all for experimental CS code without separating it into
-        // different features).
-        "MALI_BASE_CSF_PERFORMANCE_TESTS={{.base_csf_performance_tests}}",
-    ],
 }
 
 bob_kernel_module {
@@ -164,9 +145,6 @@ bob_kernel_module {
         "*.c",
         "*.h",
         "Kbuild",
-        "arbiter/*.c",
-        "arbiter/*.h",
-        "arbiter/Kbuild",
         "backend/gpu/*.c",
         "backend/gpu/*.h",
         "backend/gpu/Kbuild",
@@ -216,52 +194,28 @@ bob_kernel_module {
         "mmu/*.c",
         "mmu/*.h",
         "mmu/Kbuild",
+        "context/backend/*_csf.c",
+        "csf/*.c",
+        "csf/*.h",
+        "csf/Kbuild",
+        "csf/ipa_control/*.c",
+        "csf/ipa_control/*.h",
+        "csf/ipa_control/Kbuild",
+        "debug/backend/*_csf.c",
+        "debug/backend/*_csf.h",
+        "device/backend/*_csf.c",
+        "gpu/backend/*_csf.c",
+        "gpu/backend/*_csf.h",
+        "hwcnt/backend/*_csf.c",
+        "hwcnt/backend/*_csf.h",
+        "hwcnt/backend/*_csf_*.c",
+        "hwcnt/backend/*_csf_*.h",
+        "tl/backend/*_csf.c",
+        "mmu/backend/*_csf.c",
+        "mmu/backend/*_csf.h",
+        "ipa/backend/*_csf.c",
+        "ipa/backend/*_csf.h",
     ],
-    gpu_has_job_manager: {
-        srcs: [
-            "context/backend/*_jm.c",
-            "debug/backend/*_jm.c",
-            "debug/backend/*_jm.h",
-            "device/backend/*_jm.c",
-            "gpu/backend/*_jm.c",
-            "gpu/backend/*_jm.h",
-            "hwcnt/backend/*_jm.c",
-            "hwcnt/backend/*_jm.h",
-            "hwcnt/backend/*_jm_*.c",
-            "hwcnt/backend/*_jm_*.h",
-            "jm/*.h",
-            "tl/backend/*_jm.c",
-            "mmu/backend/*_jm.c",
-            "mmu/backend/*_jm.h",
-            "ipa/backend/*_jm.c",
-            "ipa/backend/*_jm.h",
-        ],
-    },
-    gpu_has_csf: {
-        srcs: [
-            "context/backend/*_csf.c",
-            "csf/*.c",
-            "csf/*.h",
-            "csf/Kbuild",
-            "csf/ipa_control/*.c",
-            "csf/ipa_control/*.h",
-            "csf/ipa_control/Kbuild",
-            "debug/backend/*_csf.c",
-            "debug/backend/*_csf.h",
-            "device/backend/*_csf.c",
-            "gpu/backend/*_csf.c",
-            "gpu/backend/*_csf.h",
-            "hwcnt/backend/*_csf.c",
-            "hwcnt/backend/*_csf.h",
-            "hwcnt/backend/*_csf_*.c",
-            "hwcnt/backend/*_csf_*.h",
-            "tl/backend/*_csf.c",
-            "mmu/backend/*_csf.c",
-            "mmu/backend/*_csf.h",
-            "ipa/backend/*_csf.c",
-            "ipa/backend/*_csf.h",
-        ],
-    },
     kbuild_options: [
         "CONFIG_MALI_MTK=m",
         "CONFIG_MALI_MTK_KUTF=n",

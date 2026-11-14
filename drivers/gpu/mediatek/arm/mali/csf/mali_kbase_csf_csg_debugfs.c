@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note
 /*
  *
- * (C) COPYRIGHT 2019-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2019-2026 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -50,10 +50,8 @@ static const char *scheduler_state_to_string(struct kbase_device *kbdev,
 		return "INACTIVE";
 	case SCHED_SUSPENDED:
 		return "SUSPENDED";
-#ifdef KBASE_PM_RUNTIME
 	case SCHED_SLEEPING:
 		return "SLEEPING";
-#endif
 	default:
 		dev_warn(kbdev->dev, "Unknown Scheduler state %d", sched_state);
 		return NULL;
@@ -249,10 +247,8 @@ static ssize_t kbase_csf_debugfs_scheduler_state_set(struct file *file, const ch
 
 	if (sysfs_streq(buf, "SUSPENDED"))
 		kbase_csf_scheduler_pm_suspend(kbdev);
-#ifdef KBASE_PM_RUNTIME
-	else if (sysfs_streq(buf, "SLEEPING"))
+	else if (IS_ENABLED(CONFIG_PM) && sysfs_streq(buf, "SLEEPING"))
 		kbase_csf_scheduler_force_sleep(kbdev);
-#endif
 	else if (sysfs_streq(buf, "INACTIVE"))
 		kbase_csf_scheduler_force_wakeup(kbdev);
 	else {
@@ -342,7 +338,7 @@ static int kbasep_csf_debugfs_eviction_timeout_set(void *data, u64 val)
 	kbase_csf_scheduler_pm_idle(kbdev);
 
 end:
-	dev_info(kbdev->dev, "CSF set csg suspend timeout: %u ms", (unsigned int)dur_ms);
+	dev_dbg(kbdev->dev, "CSF set csg suspend timeout: %u ms", (unsigned int)dur_ms);
 
 exit:
 	return ret;

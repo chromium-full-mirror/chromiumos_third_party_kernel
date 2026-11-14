@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note
 /*
  *
- * (C) COPYRIGHT 2014-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2014-2026 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -32,6 +32,7 @@
 #if IS_ENABLED(CONFIG_DEVFREQ_THERMAL)
 #include <linux/devfreq_cooling.h>
 #endif
+#include <linux/pm_domain.h>
 
 #include <linux/version.h>
 #include <linux/pm_opp.h>
@@ -148,6 +149,14 @@ static int kbase_devfreq_target(struct device *dev, unsigned long *target_freq, 
 #if KERNEL_VERSION(4, 11, 0) <= LINUX_VERSION_CODE
 	dev_pm_opp_put(opp);
 #endif
+#if KERNEL_VERSION(4, 15, 0) <= LINUX_VERSION_CODE
+	err = dev_pm_genpd_set_performance_state(kbdev->dev, nominal_freq);
+	/* For ENODEV or EOPNOTSUPP do not return error code */
+	if (err && !((err == -ENODEV) || (err == -EOPNOTSUPP))) {
+		dev_err(dev, "Failed to set opp (%d) (target %lu)\n", err, *target_freq);
+		return err;
+	}
+#endif
 	/*
 	 * Only update if there is a change of frequency
 	 */
@@ -259,8 +268,7 @@ static int kbase_devfreq_status(struct device *dev, struct devfreq_dev_status *s
 	stat->current_frequency = kbdev->current_nominal_freq;
 	stat->private_data = NULL;
 
-#if MALI_USE_CSF && defined(CONFIG_DEVFREQ_THERMAL) && \
-	!defined(MALI_MTK_DEVFREQ_THERMAL)
+#if defined(CONFIG_DEVFREQ_THERMAL) && !defined(MALI_MTK_DEVFREQ_THERMAL)
 	kbase_ipa_reset_data(kbdev);
 #endif
 
@@ -350,6 +358,7 @@ static void kbase_devfreq_exit(struct device *dev)
 		kbase_devfreq_term_freq_table(kbdev);
 }
 
+#ifdef CONFIG_OF
 static void kbasep_devfreq_read_suspend_clock(struct kbase_device *kbdev, struct device_node *node)
 {
 	u64 freq = 0;
@@ -381,7 +390,7 @@ static void kbasep_devfreq_read_suspend_clock(struct kbase_device *kbdev, struct
 	kbdev->pm.backend.gpu_clock_suspend_freq = freq;
 	dev_info(kbdev->dev, "suspend clock %llu by opp-mali-errata-1485982", freq);
 }
-
+#endif
 static int kbase_devfreq_init_core_mask_table(struct kbase_device *kbdev)
 {
 #ifndef CONFIG_OF
@@ -460,7 +469,29 @@ static int kbase_devfreq_init_core_mask_table(struct kbase_device *kbdev)
 				opp_freq);
 			continue;
 		}
+		if (kbase_csf_dev_has_nx(kbdev)) {
+			u64 neural_present = kbdev->gpu_props.neural_present;
+			u64 sc_with_nx = shader_present & neural_present;
 
+			if (!sc_with_nx) {
+				dev_err(kbdev->dev,
+					"No shader cores with NX cores present in configuration with NX!");
+				continue;
+			}
+
+			if ((neural_present & shader_present) != neural_present) {
+				dev_err(kbdev->dev,
+					"Detected NX core without a corresponding shader core: NEURAL_PRESENT %llx SHADER_PRESENT %llx",
+					neural_present, shader_present);
+			}
+
+			if (!(core_mask & sc_with_nx)) {
+				dev_err(kbdev->dev,
+					"Ignoring OPP %d - No shader cores with NX cores present in the given core mask %llx",
+					i, core_mask);
+				continue;
+			}
+		}
 
 		core_count_p = of_get_property(node, "opp-core-count", NULL);
 		if (core_count_p) {
@@ -709,13 +740,23 @@ int kbase_devfreq_init(struct kbase_device *kbdev)
 	}
 
 #if IS_ENABLED(CONFIG_DEVFREQ_THERMAL)
+#if KERNEL_VERSION(5, 11, 0) <= LINUX_VERSION_CODE
 	kbdev->devfreq_cooling = devfreq_cooling_em_register(
 		kbdev->devfreq,
 #ifdef MALI_MTK_DEVFREQ_THERMAL
 		&mtk_devfreq_cooling_power_ops);
 #else
 		&kbase_ipa_power_model_ops);
-#endif  /* MALI_MTK_DEVFREQ_THERMAL */
+#endif /* MALI_MTK_DEVFREQ_THERMAL */
+#else
+	kbdev->devfreq_cooling = of_devfreq_cooling_register_power(
+		kbdev->dev->of_node, kbdev->devfreq,
+#ifdef MALI_MTK_DEVFREQ_THERMAL
+		&mtk_devfreq_cooling_power_ops);
+#else
+		&kbase_ipa_power_model_ops);
+#endif /* MALI_MTK_DEVFREQ_THERMAL */
+#endif
 	if (IS_ERR_OR_NULL(kbdev->devfreq_cooling)) {
 		err = PTR_ERR_OR_ZERO(kbdev->devfreq_cooling);
 		dev_err(kbdev->dev, "Failed to register cooling device (%d)", err);

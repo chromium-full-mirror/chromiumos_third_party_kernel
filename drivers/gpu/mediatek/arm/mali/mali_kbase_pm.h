@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  *
- * (C) COPYRIGHT 2010-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2010-2025 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -53,29 +53,6 @@ struct kbase_device;
 int kbase_pm_init(struct kbase_device *kbdev);
 
 /**
- * kbase_pm_powerup - Power up GPU after all modules have been initialized
- *                    and interrupt handlers installed.
- *
- * @kbdev:     The kbase device structure for the device (must be a valid pointer)
- * @flags:     Flags to pass on to kbase_pm_init_hw
- *
- * Return: 0 if powerup was successful.
- */
-int kbase_pm_powerup(struct kbase_device *kbdev, unsigned int flags);
-
-/**
- * kbase_pm_halt - Halt the power management framework.
- *
- * @kbdev: The kbase device structure for the device (must be a valid pointer)
- *
- * Should ensure that no new interrupts are generated,
- * but allow any currently running interrupt handlers to complete successfully.
- * The GPU is forced off by the time this function returns, regardless of
- * whether or not the active power policy asks for the GPU to be powered off.
- */
-void kbase_pm_halt(struct kbase_device *kbdev);
-
-/**
  * kbase_pm_term - Terminate the power management framework.
  *
  * @kbdev:     The kbase device structure for the device (must be a valid pointer)
@@ -107,8 +84,8 @@ void kbase_pm_context_active(struct kbase_device *kbdev);
 
 /** Handler codes for doing kbase_pm_context_active_handle_suspend() */
 enum kbase_pm_suspend_handler {
-	/** A suspend is not expected/not possible - this is the same as
-	 * kbase_pm_context_active()
+	/** A suspend is not expected/not possible - kbase_pm_context_active() will select this
+	 * handler option when it calls kbase_pm_context_active_handle_suspend().
 	 */
 	KBASE_PM_SUSPEND_HANDLER_NOT_POSSIBLE,
 	/** If we're suspending, fail and don't increase the active count */
@@ -124,6 +101,12 @@ enum kbase_pm_suspend_handler {
 	 * Active count should always start at 0 in this case.
 	 */
 	KBASE_PM_SUSPEND_HANDLER_VM_GPU_GRANTED,
+	/** Always increase the active count. This is used primarily to restore
+	 * its value in case of an earlier unsuccessful power down. Powering
+	 * down could fail if the GPU is still in use, we must ensure that the
+	 * counter's value is restored as part of a full reversal.
+	 */
+	KBASE_PM_SUSPEND_HANDLER_ALWAYS_INCREASE
 };
 
 /**
@@ -132,10 +115,14 @@ enum kbase_pm_suspend_handler {
  * @kbdev:     The kbase device structure for the device (must be a valid pointer)
  * @suspend_handler: The handler code for how to handle a suspend that might occur
  *
+ * As per kbase_pm_context_active, this indicates a new reason to keep the context active.
+ * However, it also indicates, via the suspend_handler param, how the power manager should
+ * behave if it needs to cater for an ongoing GPU suspend.
+ *
  * If a suspend is in progress, this allows for various different ways of
  * handling the suspend. Refer to @ref enum kbase_pm_suspend_handler for details.
  *
- * We returns a status code indicating whether we're allowed to keep the GPU
+ * We return a status code indicating whether we're allowed to keep the GPU
  * active during the suspend, depending on the handler code. If the status code
  * indicates a failure, the caller must abort whatever operation it was
  * attempting, and potentially queue it up for after the OS has resumed.
@@ -245,7 +232,8 @@ int kbase_pm_driver_suspend(struct kbase_device *kbdev);
 /**
  * kbase_pm_driver_resume() - Put GPU and driver in resume
  * @kbdev: The kbase device structure for the device (must be a valid pointer)
- * @arb_gpu_start: Arbiter has notified we can use GPU
+ * @arb_gpu_start: true if arbiter has notified we can use GPU. Otherwise (eg
+ *                 when called from system suspend), it will be false.
  *
  * Resume the GPU, allow register accesses to it, and resume running atoms on
  * the GPU.
@@ -260,15 +248,18 @@ int kbase_pm_driver_suspend(struct kbase_device *kbdev);
  */
 void kbase_pm_driver_resume(struct kbase_device *kbdev, bool arb_gpu_start);
 
+
 /**
- * kbase_pm_handle_gpu_lost() - Handle GPU Lost for the VM
- * @kbdev: Device pointer
+ * kbase_pm_handle_gpu_poweroff_wait_work - Work item for
+ *                                          gpu_poweroff_wait_work.
  *
- * Handles the case that the Arbiter has forced the GPU away from the VM,
- * so that interrupts will not be received and registers are no longer
- * accessible because replaced by dummy RAM.
- * Kill any running tasks and put the driver into a GPU powered-off state.
+ * @kbdev: The kbase device structure for the device (must be a valid pointer)
+ *
+ * This function synchronises the GPU power state with that of the PM state
+ * machine to either power on -or off- the GPU as required.
+ * It is normally executed as part of the gpu_poweroff_wait_work work item, but
+ * could also be called directly in kbase_csf_scheduler_kthread().
  */
-void kbase_pm_handle_gpu_lost(struct kbase_device *kbdev);
+void kbase_pm_handle_gpu_poweroff_wait_work(struct kbase_device *kbdev);
 
 #endif /* _KBASE_PM_H_ */

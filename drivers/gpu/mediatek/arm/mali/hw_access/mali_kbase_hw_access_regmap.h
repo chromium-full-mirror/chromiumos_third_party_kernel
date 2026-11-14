@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  *
- * (C) COPYRIGHT 2023-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2023-2026 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -22,13 +22,8 @@
 #ifndef _MALI_KBASE_HW_ACCESS_REGMAP_H_
 #define _MALI_KBASE_HW_ACCESS_REGMAP_H_
 
-#if MALI_USE_CSF
 #include "regmap/mali_kbase_regmap_csf_enums.h"
 #include "regmap/mali_kbase_regmap_csf_macros.h"
-#else
-#include "regmap/mali_kbase_regmap_jm_enums.h"
-#include "regmap/mali_kbase_regmap_jm_macros.h"
-#endif
 
 /* GPU_U definition */
 #ifdef __ASSEMBLER__
@@ -49,6 +44,8 @@
 #define GPU_L2_SLICE_HASH_COUNT 3
 /* GPU_ASN_HASH_COUNT is an alias to GPU_L2_SLICE_HASH_COUNT */
 #define GPU_ASN_HASH_COUNT GPU_L2_SLICE_HASH_COUNT
+/* GPU_L2C_SLICE_HASH_COUNT is an alias to GPU_L2_SLICE_HASH_COUNT */
+#define GPU_L2C_SLICE_HASH_COUNT GPU_L2_SLICE_HASH_COUNT
 
 /* Cores groups are l2 coherent */
 #define MEM_FEATURES_COHERENT_CORE_GROUP_SHIFT GPU_U(0)
@@ -97,6 +94,7 @@
 	 (((value) << AS_FAULTSTATUS_ACCESS_TYPE_SHIFT) & AS_FAULTSTATUS_ACCESS_TYPE_MASK))
 
 #define AS_FAULTSTATUS_ACCESS_TYPE_ATOMIC 0x0
+#define AS_FAULTSTATUS_ACCESS_TYPE_READ_WRITE 0x0
 #define AS_FAULTSTATUS_ACCESS_TYPE_EXECUTE 0x1
 #define AS_FAULTSTATUS_ACCESS_TYPE_READ 0x2
 #define AS_FAULTSTATUS_ACCESS_TYPE_WRITE 0x3
@@ -288,18 +286,16 @@
 /* THREAD_* registers */
 
 /* THREAD_FEATURES IMPLEMENTATION_TECHNOLOGY values */
-#define THREAD_FEATURES_IMPLEMENTATION_TECHNOLOGY_NOT_SPECIFIED 0U
-#define THREAD_FEATURES_IMPLEMENTATION_TECHNOLOGY_SILICON 1U
-#define THREAD_FEATURES_IMPLEMENTATION_TECHNOLOGY_FPGA 2U
+#define THREAD_FEATURES_IMPLEMENTATION_TECHNOLOGY_HARDWARE 0U
 #define THREAD_FEATURES_IMPLEMENTATION_TECHNOLOGY_SOFTWARE 3U
+/* Additional THREAD_FEATURES IMPLEMENTATION_TECHNOLOGY, not in spec (15.x.8 onward for FPGA). */
+#define THREAD_FEATURES_IMPLEMENTATION_TECHNOLOGY_FPGA 2U
+#define THREAD_FEATURES_IMPLEMENTATION_TECHNOLOGY_NO_MALI (U8_MAX)
 
 /* End THREAD_* registers */
 
 /* SHADER_CONFIG register */
-#define SC_LS_ALLOW_ATTR_TYPES (1ul << 16)
-#define SC_TLS_HASH_ENABLE (1ul << 17)
-#define SC_LS_ATTR_CHECK_DISABLE (1ul << 18)
-#define SC_VAR_ALGORITHM (1ul << 29)
+#define SC_DISABLE_CRC_AFBC_COMPRESSED (1ul << 1)
 /* End SHADER_CONFIG register */
 
 /* TILER_CONFIG register */
@@ -327,6 +323,9 @@
 #define L2_CONFIG_ASN_HASH_ENABLE_SHIFT L2_CONFIG_L2_SLICE_HASH_ENABLE_SHIFT
 #define L2_CONFIG_ASN_HASH_ENABLE_MASK L2_CONFIG_L2_SLICE_HASH_ENABLE_MASK
 
+/* Aliases reflecting _ASN_HASH_ renaming changes */
+#define L2_CONFIG_L2C_SLICE_HASH_ENABLE_SHIFT L2_CONFIG_L2_SLICE_HASH_ENABLE_SHIFT
+#define L2_CONFIG_L2C_SLICE_HASH_ENABLE_MASK L2_CONFIG_L2_SLICE_HASH_ENABLE_MASK
 /* End L2_CONFIG register */
 
 /* AMBA_FEATURES register */
@@ -408,7 +407,10 @@
 #define SYSC_ALLOC_ID_R_FSDC 0x13
 #define SYSC_ALLOC_ID_R_VL 0x14
 #define SYSC_ALLOC_ID_R_PLR 0x15
+#define SYSC_ALLOC_ID_R_RT 0x17
 #define SYSC_ALLOC_ID_R_TEX 0x18
+#define SYSC_ALLOC_ID_R_NX_A 0x19
+#define SYSC_ALLOC_ID_R_NX_N 0x1A
 #define SYSC_ALLOC_ID_R_LSC 0x1c
 
 /* SYSC_ALLOC write IDs */
@@ -427,6 +429,9 @@
 #define SYSC_ALLOC_ID_W_TIB_DS 0x14
 #define SYSC_ALLOC_ID_W_TIB_DS_AFBCH 0x15
 #define SYSC_ALLOC_ID_W_TIB_DS_AFBCB 0x16
+#define SYSC_ALLOC_ID_W_RT 0x17
+#define SYSC_ALLOC_ID_W_NX_A 0x19
+#define SYSC_ALLOC_ID_W_NX_N 0x1A
 #define SYSC_ALLOC_ID_W_LSC 0x1C
 
 /* SYSC_ALLOC values */

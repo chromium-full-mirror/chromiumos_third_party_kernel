@@ -7,6 +7,6 @@ mali_kbase-y += $(curr)/mtk_platform_devfreq_governor.o
 mali_kbase-y += $(curr)/mtk_platform_devfreq_thermal.o
 mali_kbase-y += $(curr)/mtk_platform_dvfs.o
 
-ccflags-y += -I$(src)/backend/gpu/
+ccflags-y += -I$(mali_kbase_src)/backend/gpu/
 ccflags-y += -I$(srctree)/drivers/devfreq/
 ccflags-y += -Wno-unused-variable -Wno-unused-function

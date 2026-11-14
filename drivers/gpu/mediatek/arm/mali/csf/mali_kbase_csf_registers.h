@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  *
- * (C) COPYRIGHT 2018-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2018-2026 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -30,6 +30,8 @@
 /*
  * Begin register sets
  */
+
+#define CS_USER_INPUT_BLOCK_SIZE 0x10
 
 /* CS_KERNEL_INPUT_BLOCK base address */
 #define CS_KERNEL_INPUT_BLOCK_BASE 0x0000
@@ -148,6 +150,18 @@
 #define CSG_DB_REQ 0x0008 /* () Global doorbell request */
 #define CSG_IRQ_ACK 0x000C /* () CS IRQ acknowledge */
 
+#define CSG_ALLOW_NEURAL_LO 0x0018 /* () Allowed neural endpoints, low word */
+#define CSG_ALLOW_NEURAL_HI 0x001C /* () Allowed neural endpoints, high word */
+
+#define CS_FAULT_TRACE_ID0 0x00A0 /* () Additional trace information about a recoverable fault */
+#define CS_FAULT_TRACE_ID1 0x00A4 /* () Additional trace information about a recoverable fault */
+#define CS_FAULT_TRACE_TASK 0x00A8 /* () Additional trace information about a recoverable fault */
+#define CS_FATAL_TRACE_ID0 \
+	0x00B0 /* () Additional trace information about a non-recoverable fault */
+#define CS_FATAL_TRACE_ID1 \
+	0x00B4 /* () Additional trace information about a non-recoverable fault */
+#define CS_FATAL_TRACE_TASK \
+	0x00B8 /* () Additional trace information about a non-recoverable fault */
 
 #define CSG_ALLOW_COMPUTE_LO 0x0020 /* () Allowed compute endpoints, low word */
 #define CSG_ALLOW_COMPUTE_HI 0x0024 /* () Allowed compute endpoints, high word */
@@ -156,12 +170,17 @@
 #define CSG_ALLOW_OTHER 0x0030 /* () Allowed other endpoints */
 #define CSG_EP_REQ_LO 0x0034 /* () Maximum number of endpoints allowed, low word */
 #define CSG_EP_REQ_HI 0x0038 /* () Maximum number of endpoints allowed, high word */
+/* () Maximum number of endpoints allowed, low word 64-bit aligned */
+#define CSG_EP_REQ_LO_64B_ALIGNED 0x0038
+/* () Maximum number of endpoints allowed, high word 64-bit aligned */
+#define CSG_EP_REQ_HI_64B_ALIGNED 0x003C
 #define CSG_SUSPEND_BUF_LO 0x0040 /* () Normal mode suspend buffer, low word */
 #define CSG_SUSPEND_BUF_HI 0x0044 /* () Normal mode suspend buffer, high word */
 #define CSG_PROTM_SUSPEND_BUF_LO 0x0048 /* () Protected mode suspend buffer, low word */
 #define CSG_PROTM_SUSPEND_BUF_HI 0x004C /* () Protected mode suspend buffer, high word */
 #define CSG_CONFIG 0x0050 /* () CSG configuration options */
 #define CSG_ITER_TRACE_CONFIG 0x0054 /* () CSG trace configuration */
+#define CSG_ENDPOINT_TASK_LIMIT 0x0058 /* () Endpoint task limit configuration */
 #define CSG_DVS_BUF_LO 0x0060 /* () Normal mode deferred vertex shading work buffer, low word */
 #define CSG_DVS_BUF_HI 0x0064 /* () Normal mode deferred vertex shading work buffer, high word */
 
@@ -186,6 +205,7 @@
 #define GLB_GROUP_STRIDE 0x0014 /* () Stride between CSG interfaces */
 #define GLB_PRFCNT_SIZE 0x0018 /* () Size of CSF performance counters */
 #define GLB_INSTR_FEATURES 0x001C /* () TRACE_POINT instrumentation. (csf >= 1.1.0) */
+#define GLB_PRFCNT_FEATURES 0x0020 /* () Performance counter features */
 #define GROUP_CONTROL_0 0x1000 /* () CSG control and capabilities */
 #define GROUP_CONTROL(n) (GROUP_CONTROL_0 + (n)*256)
 #define GROUP_CONTROL_REG(n, r) (GROUP_CONTROL(n) + GROUP_CONTROL_BLOCK_REG(r))
@@ -231,6 +251,18 @@
 #define GLB_PRFCNT_TILER_EN 0x0058 /* () Performance counter enable for tiler */
 #define GLB_PRFCNT_MMU_L2_EN 0x005C /* () Performance counter enable for MMU/L2 cache */
 
+#define GLB_PRFCNT_NEURAL_EN 0x0060 /* () Performance counter enable for neural accelerators */
+
+#define GLB_NX_PWR_ALLOW_MASK_LO \
+	0x0100 /* () Mask of neural accelerators allowed for allocation in EE power mode, */
+	       /* low word */
+#define GLB_NX_PWR_ALLOW_MASK_HI \
+	0x0104 /* () Mask of neural accelerators allowed for allocation in EE power mode, */
+	       /* high word */
+#define GLB_EE_PWR_ALLOW_MASK_LO \
+	0x0108 /* () Mask of execution engines allowed for allocation in NX power mode, low word */
+#define GLB_EE_PWR_ALLOW_MASK_HI \
+	0x010C /* () Mask of execution engines allowed for allocation in NX power mode, high word */
 
 #define GLB_DEBUG_ARG_IN0 0x0FE0 /* Firmware Debug argument array element 0 */
 #define GLB_DEBUG_ARG_IN1 0x0FE4 /* Firmware Debug argument array element 1 */
@@ -255,8 +287,9 @@
 #define GLB_ACK 0x0000 /* () Global acknowledge */
 #define GLB_DB_ACK 0x0008 /* () Global doorbell acknowledge */
 #define GLB_FATAL_STATUS 0x0010 /* () Global fatal error status */
-#define GLB_PRFCNT_STATUS 0x0014 /* () Performance counter status */
 #define GLB_PRFCNT_INSERT 0x0018 /* () Performance counter buffer insert index */
+#define GLB_FATAL_INFO_LO 0x0020 /* () Global fatal error information, low word */
+#define GLB_FATAL_INFO_HI 0x0024 /* () Global fatal error information, high word */
 #define GLB_DEBUG_FWUTF_RESULT GLB_DEBUG_ARG_OUT0 /* () Firmware debug test result */
 #define GLB_DEBUG_ACK 0x0FFC /* () Global debug acknowledge */
 
@@ -704,6 +737,12 @@
 	 (((value) << CS_STATUS_REQ_RESOURCE_IDVS_RESOURCES_SHIFT) & \
 	  CS_STATUS_REQ_RESOURCE_IDVS_RESOURCES_MASK))
 
+#define CS_STATUS_REQ_RESOURCE_NEURAL_RESOURCES_SHIFT 4
+#define CS_STATUS_REQ_RESOURCE_NEURAL_RESOURCES_MASK \
+	(0x1 << CS_STATUS_REQ_RESOURCE_NEURAL_RESOURCES_SHIFT)
+#define CS_STATUS_REQ_RESOURCE_NEURAL_RESOURCES_GET(reg_val)         \
+	(((reg_val)&CS_STATUS_REQ_RESOURCE_NEURAL_RESOURCES_MASK) >> \
+	 CS_STATUS_REQ_RESOURCE_NEURAL_RESOURCES_SHIFT)
 
 /* CS_STATUS_WAIT_SYNC_POINTER register */
 #define CS_STATUS_WAIT_SYNC_POINTER_POINTER_SHIFT 0
@@ -772,6 +811,12 @@
 #define CS_FAULT_EXCEPTION_TYPE_INSTR_INVALID_PC 0x50
 #define CS_FAULT_EXCEPTION_TYPE_INSTR_INVALID_ENC 0x51
 #define CS_FAULT_EXCEPTION_TYPE_INSTR_BARRIER_FAULT 0x55
+#define CS_FAULT_EXCEPTION_TYPE_RT_STACK_OVERFLOW 0x56
+#define CS_FAULT_EXCEPTION_TYPE_NX_DATA_INVALID_FAULT 0x61
+#define CS_FAULT_EXCEPTION_TYPE_NX_ADDR_RANGE_FAULT 0x62
+#define CS_FAULT_EXCEPTION_TYPE_NX_TSU_SPACE_FAULT 0x63
+#define CS_FAULT_EXCEPTION_TYPE_NX_TSU_INVALID_ENC 0x64
+#define CS_FAULT_EXCEPTION_TYPE_NX_WEIGHT_STREAM_ERROR 0x65
 #define CS_FAULT_EXCEPTION_TYPE_DATA_INVALID_FAULT 0x58
 #define CS_FAULT_EXCEPTION_TYPE_TILE_RANGE_FAULT 0x59
 #define CS_FAULT_EXCEPTION_TYPE_ADDR_RANGE_FAULT 0x5A
@@ -1082,6 +1127,97 @@
 	(((reg_val) & ~CSG_EP_REQ_PRIORITY_MASK) | \
 	 ((((u64)value) << CSG_EP_REQ_PRIORITY_SHIFT) & CSG_EP_REQ_PRIORITY_MASK))
 
+#define CSG_EP_REQ_NEURAL_EP_SHIFT 32
+#define CSG_EP_REQ_NEURAL_EP_MASK ((u64)0xFF << CSG_EP_REQ_NEURAL_EP_SHIFT)
+#define CSG_EP_REQ_NEURAL_EP_GET(reg_val) \
+	(((reg_val)&CSG_EP_REQ_NEURAL_EP_MASK) >> CSG_EP_REQ_NEURAL_EP_SHIFT)
+#define CSG_EP_REQ_NEURAL_EP_SET(reg_val, value)    \
+	(((reg_val) & ~CSG_EP_REQ_NEURAL_EP_MASK) | \
+	 ((((u64)value) << CSG_EP_REQ_NEURAL_EP_SHIFT) & CSG_EP_REQ_NEURAL_EP_MASK))
+
+#define CSG_EP_REQ_COMP_PRI_THRESHOLD_SHIFT GPU_U(40)
+#define CSG_EP_REQ_COMP_PRI_THRESHOLD_MASK (GPU_ULL(0xFF) << CSG_EP_REQ_COMP_PRI_THRESHOLD_SHIFT)
+#define CSG_EP_REQ_COMP_PRI_THRESHOLD_GET(reg_val) \
+	(((reg_val)&CSG_EP_REQ_COMP_PRI_THRESHOLD_MASK) >> CSG_EP_REQ_COMP_PRI_THRESHOLD_SHIFT)
+#define CSG_EP_REQ_COMP_PRI_THRESHOLD_SET(reg_val, value)              \
+	(~(~(reg_val) | CSG_EP_REQ_COMP_PRI_THRESHOLD_MASK) |          \
+	 (((uint64_t)(value) << CSG_EP_REQ_COMP_PRI_THRESHOLD_SHIFT) & \
+	  CSG_EP_REQ_COMP_PRI_THRESHOLD_MASK))
+#define CSG_EP_REQ_COMP_PRI_RATIO_SHIFT GPU_U(48)
+#define CSG_EP_REQ_COMP_PRI_RATIO_MASK (GPU_ULL(0xF) << CSG_EP_REQ_COMP_PRI_RATIO_SHIFT)
+#define CSG_EP_REQ_COMP_PRI_RATIO_GET(reg_val) \
+	(((reg_val)&CSG_EP_REQ_COMP_PRI_RATIO_MASK) >> CSG_EP_REQ_COMP_PRI_RATIO_SHIFT)
+#define CSG_EP_REQ_COMP_PRI_RATIO_SET(reg_val, value)              \
+	(~(~(reg_val) | CSG_EP_REQ_COMP_PRI_RATIO_MASK) |          \
+	 (((uint64_t)(value) << CSG_EP_REQ_COMP_PRI_RATIO_SHIFT) & \
+	  CSG_EP_REQ_COMP_PRI_RATIO_MASK))
+
+/* CS_FAULT_TRACE_ID0 register */
+#define CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_SHIFT GPU_U(0)
+#define CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_MASK \
+	(GPU_U(0xFFFFFFFF) << CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_SHIFT)
+#define CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_GET(reg_val)         \
+	(((reg_val)&CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_MASK) >> \
+	 CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_SHIFT)
+#define CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_SET(reg_val, value)     \
+	(~(~(reg_val) | CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_MASK) | \
+	 (((value) << CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_SHIFT) &  \
+	  CS_FAULT_TRACE_ID0_EXCEPTION_TRACE_ID0_MASK))
+/* CS_FAULT_TRACE_ID1 register */
+#define CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_SHIFT GPU_U(0)
+#define CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_MASK \
+	(GPU_U(0xFFFFFFFF) << CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_SHIFT)
+#define CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_GET(reg_val)         \
+	(((reg_val)&CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_MASK) >> \
+	 CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_SHIFT)
+#define CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_SET(reg_val, value)     \
+	(~(~(reg_val) | CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_MASK) | \
+	 (((value) << CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_SHIFT) &  \
+	  CS_FAULT_TRACE_ID1_EXCEPTION_TRACE_ID1_MASK))
+/* CS_FAULT_TRACE_TASK register */
+#define CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_SHIFT GPU_U(0)
+#define CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_MASK \
+	(GPU_U(0xFFFFFFFF) << CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_SHIFT)
+#define CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_GET(reg_val)         \
+	(((reg_val)&CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_MASK) >> \
+	 CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_SHIFT)
+#define CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_SET(reg_val, value)     \
+	(~(~(reg_val) | CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_MASK) | \
+	 (((value) << CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_SHIFT) &  \
+	  CS_FAULT_TRACE_TASK_EXCEPTION_TRACE_TASK_MASK))
+/* CS_FATAL_TRACE_ID0 register */
+#define CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_SHIFT GPU_U(0)
+#define CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_MASK \
+	(GPU_U(0xFFFFFFFF) << CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_SHIFT)
+#define CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_GET(reg_val)         \
+	(((reg_val)&CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_MASK) >> \
+	 CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_SHIFT)
+#define CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_SET(reg_val, value)     \
+	(~(~(reg_val) | CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_MASK) | \
+	 (((value) << CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_SHIFT) &  \
+	  CS_FATAL_TRACE_ID0_EXCEPTION_TRACE_ID0_MASK))
+/* CS_FATAL_TRACE_ID1 register */
+#define CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_SHIFT GPU_U(0)
+#define CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_MASK \
+	(GPU_U(0xFFFFFFFF) << CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_SHIFT)
+#define CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_GET(reg_val)         \
+	(((reg_val)&CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_MASK) >> \
+	 CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_SHIFT)
+#define CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_SET(reg_val, value)     \
+	(~(~(reg_val) | CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_MASK) | \
+	 (((value) << CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_SHIFT) &  \
+	  CS_FATAL_TRACE_ID1_EXCEPTION_TRACE_ID1_MASK))
+/* CS_FATAL_TRACE_TASK register */
+#define CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_SHIFT GPU_U(0)
+#define CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_MASK \
+	(GPU_U(0xFFFFFFFF) << CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_SHIFT)
+#define CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_GET(reg_val)         \
+	(((reg_val)&CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_MASK) >> \
+	 CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_SHIFT)
+#define CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_SET(reg_val, value)     \
+	(~(~(reg_val) | CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_MASK) | \
+	 (((value) << CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_SHIFT) &  \
+	  CS_FATAL_TRACE_TASK_EXCEPTION_TRACE_TASK_MASK))
 
 /* CSG_SUSPEND_BUF register */
 #define CSG_SUSPEND_BUF_POINTER_SHIFT 0
@@ -1118,6 +1254,7 @@
 #define CSG_DVS_BUF_BUFFER_POINTER_SET(reg_val, value)    \
 	(((reg_val) & ~CSG_DVS_BUF_BUFFER_POINTER_MASK) | \
 	 (((value) << CSG_DVS_BUF_BUFFER_POINTER_SHIFT) & CSG_DVS_BUF_BUFFER_POINTER_MASK))
+
 
 /* End of CSG_INPUT_BLOCK register set definitions */
 
@@ -1203,6 +1340,14 @@
 	 (((value) << CSG_STATUS_EP_CURRENT_TILER_EP_SHIFT) & \
 	  CSG_STATUS_EP_CURRENT_TILER_EP_MASK))
 
+#define CSG_STATUS_EP_CURRENT_NEURAL_EP_SHIFT 24
+#define CSG_STATUS_EP_CURRENT_NEURAL_EP_MASK (0xFFU << CSG_STATUS_EP_CURRENT_NEURAL_EP_SHIFT)
+#define CSG_STATUS_EP_CURRENT_NEURAL_EP_GET(reg_val) \
+	(((reg_val)&CSG_STATUS_EP_CURRENT_NEURAL_EP_MASK) >> CSG_STATUS_EP_CURRENT_NEURAL_EP_SHIFT)
+#define CSG_STATUS_EP_CURRENT_NEURAL_EP_SET(reg_val, value)    \
+	(((reg_val) & ~CSG_STATUS_EP_CURRENT_NEURAL_EP_MASK) | \
+	 (((value) << CSG_STATUS_EP_CURRENT_NEURAL_EP_SHIFT) & \
+	  CSG_STATUS_EP_CURRENT_NEURAL_EP_MASK))
 
 /* CSG_STATUS_EP_REQ register */
 #define CSG_STATUS_EP_REQ_COMPUTE_EP_SHIFT 0
@@ -1246,6 +1391,22 @@
 	 (((value) << CSG_STATUS_EP_REQ_EXCLUSIVE_FRAGMENT_SHIFT) & \
 	  CSG_STATUS_EP_REQ_EXCLUSIVE_FRAGMENT_MASK))
 
+#define CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_SHIFT 22
+#define CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_MASK (0x1U << CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_SHIFT)
+#define CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_GET(reg_val)         \
+	(((reg_val)&CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_MASK) >> \
+	 CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_SHIFT)
+#define CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_SET(reg_val, value)    \
+	(((reg_val) & ~CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_MASK) | \
+	 (((value) << CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_SHIFT) & \
+	  CSG_STATUS_EP_REQ_EXCLUSIVE_NEURAL_MASK))
+#define CSG_STATUS_EP_REQ_NEURAL_EP_SHIFT 24
+#define CSG_STATUS_EP_REQ_NEURAL_EP_MASK (0xFFU << CSG_STATUS_EP_REQ_NEURAL_EP_SHIFT)
+#define CSG_STATUS_EP_REQ_NEURAL_EP_GET(reg_val) \
+	(((reg_val)&CSG_STATUS_EP_REQ_NEURAL_EP_MASK) >> CSG_STATUS_EP_REQ_NEURAL_EP_SHIFT)
+#define CSG_STATUS_EP_REQ_NEURAL_EP_SET(reg_val, value)    \
+	(((reg_val) & ~CSG_STATUS_EP_REQ_NEURAL_EP_MASK) | \
+	 (((value) << CSG_STATUS_EP_REQ_NEURAL_EP_SHIFT) & CSG_STATUS_EP_REQ_NEURAL_EP_MASK))
 
 /* CSG_PROGRESS_TIMER_STATE register */
 #ifndef CSG_PROGRESS_TIMER_STATE_GET
@@ -1303,6 +1464,13 @@
 #define STREAM_FEATURES_TILER_SET(reg_val, value)    \
 	(((reg_val) & ~STREAM_FEATURES_TILER_MASK) | \
 	 (((value) << STREAM_FEATURES_TILER_SHIFT) & STREAM_FEATURES_TILER_MASK))
+#define STREAM_FEATURES_NEURAL_SHIFT 19
+#define STREAM_FEATURES_NEURAL_MASK (0x1 << STREAM_FEATURES_NEURAL_SHIFT)
+#define STREAM_FEATURES_NEURAL_GET(reg_val) \
+	(((reg_val)&STREAM_FEATURES_NEURAL_MASK) >> STREAM_FEATURES_NEURAL_SHIFT)
+#define STREAM_FEATURES_NEURAL_SET(reg_val, value)    \
+	(((reg_val) & ~STREAM_FEATURES_NEURAL_MASK) | \
+	 (((value) << STREAM_FEATURES_NEURAL_SHIFT) & STREAM_FEATURES_NEURAL_MASK))
 
 /* STREAM_INPUT_VA register */
 #define STREAM_INPUT_VA_VALUE_SHIFT 0
@@ -1406,6 +1574,13 @@
 #define GLB_REQ_CFG_EVICTION_TIMER_SET(reg_val, value)    \
 	(((reg_val) & ~GLB_REQ_CFG_EVICTION_TIMER_MASK) | \
 	 (((value) << GLB_REQ_CFG_EVICTION_TIMER_SHIFT) & GLB_REQ_CFG_EVICTION_TIMER_MASK))
+#define GLB_REQ_NX_PWR_MODE_ENABLE_SHIFT 17
+#define GLB_REQ_NX_PWR_MODE_ENABLE_MASK (0x1 << GLB_REQ_NX_PWR_MODE_ENABLE_SHIFT)
+#define GLB_REQ_NX_PWR_MODE_ENABLE_GET(reg_val) \
+	(((reg_val)&GLB_REQ_NX_PWR_MODE_ENABLE_MASK) >> GLB_REQ_NX_PWR_MODE_ENABLE_SHIFT)
+#define GLB_REQ_NX_PWR_MODE_ENABLE_SET(reg_val, value)    \
+	(((reg_val) & ~GLB_REQ_NX_PWR_MODE_ENABLE_MASK) | \
+	 (((value) << GLB_REQ_NX_PWR_MODE_ENABLE_SHIFT) & GLB_REQ_NX_PWR_MODE_ENABLE_MASK))
 #define GLB_REQ_PROTM_EXIT_SHIFT 23
 #define GLB_REQ_PROTM_EXIT_MASK (0x1 << GLB_REQ_PROTM_EXIT_SHIFT)
 #define GLB_REQ_PROTM_EXIT_GET(reg_val) \
@@ -1827,6 +2002,16 @@
 #define GLB_PRFCNT_CONFIG_SET_SELECT_SET(reg_val, value)    \
 	(((reg_val) & ~GLB_PRFCNT_CONFIG_SET_SELECT_MASK) | \
 	 (((value) << GLB_PRFCNT_CONFIG_SET_SELECT_SHIFT) & GLB_PRFCNT_CONFIG_SET_SELECT_MASK))
+#define GLB_PRFCNT_CONFIG_METADATA_ENABLE_SHIFT GPU_U(10)
+#define GLB_PRFCNT_CONFIG_METADATA_ENABLE_MASK \
+	(GPU_U(0x1) << GLB_PRFCNT_CONFIG_METADATA_ENABLE_SHIFT)
+#define GLB_PRFCNT_CONFIG_METADATA_ENABLE_GET(reg_val)         \
+	(((reg_val)&GLB_PRFCNT_CONFIG_METADATA_ENABLE_MASK) >> \
+	 GLB_PRFCNT_CONFIG_METADATA_ENABLE_SHIFT)
+#define GLB_PRFCNT_CONFIG_METADATA_ENABLE_SET(reg_val, value)     \
+	(~(~(reg_val) | GLB_PRFCNT_CONFIG_METADATA_ENABLE_MASK) | \
+	 (((value) << GLB_PRFCNT_CONFIG_METADATA_ENABLE_SHIFT) &  \
+	  GLB_PRFCNT_CONFIG_METADATA_ENABLE_MASK))
 
 /* GLB_PRFCNT_SIZE register */
 #define GLB_PRFCNT_SIZE_HARDWARE_SIZE_SET_MOD(value) ((value) >> 8)
@@ -1851,6 +2036,16 @@
 	(((reg_val) & ~GLB_PRFCNT_SIZE_FIRMWARE_SIZE_MASK) |                                      \
 	 ((GLB_PRFCNT_SIZE_FIRMWARE_SIZE_SET_MOD(value) << GLB_PRFCNT_SIZE_FIRMWARE_SIZE_SHIFT) & \
 	  GLB_PRFCNT_SIZE_FIRMWARE_SIZE_MASK))
+
+/* GLB_PRFCNT_FEATURES register */
+#define GLB_PRFCNT_FEATURES_METADATA_SIZE_GET_MOD(value) (value << 8)
+#define GLB_PRFCNT_FEATURES_METADATA_SIZE_SHIFT GPU_U(0)
+#define GLB_PRFCNT_FEATURES_METADATA_SIZE_MASK \
+	(GPU_U(0xF) << GLB_PRFCNT_FEATURES_METADATA_SIZE_SHIFT)
+#define GLB_PRFCNT_FEATURES_METADATA_SIZE_GET(reg_val)                \
+	(GLB_PRFCNT_FEATURES_METADATA_SIZE_GET_MOD(                   \
+		((reg_val)&GLB_PRFCNT_FEATURES_METADATA_SIZE_MASK) >> \
+		GLB_PRFCNT_FEATURES_METADATA_SIZE_SHIFT))
 
 /* GLB_DEBUG_REQ register */
 #define GLB_DEBUG_REQ_DEBUG_RUN_SHIFT GPU_U(23)
@@ -1880,6 +2075,12 @@ enum glb_fatal_status {
 	GLB_FATAL_STATUS_VALUE_ASSERT,
 	GLB_FATAL_STATUS_VALUE_UNEXPECTED_EXCEPTION,
 	GLB_FATAL_STATUS_VALUE_HANG,
+	GLB_FATAL_STATUS_VALUE_POWER_DELEGATION,
+	GLB_FATAL_STATUS_VALUE_UNEXPECTED_REQUEST,
+	GLB_FATAL_STATUS_VALUE_CORE_MASK,
+	GLB_FATAL_STATUS_VALUE_DMAC_FAILURE,
+	GLB_FATAL_STATUS_VALUE_BOUNDSAN_FAULT,
+	GLB_FATAL_STATUS_VALUE_STACK_PROTECTOR_FAULT,
 	GLB_FATAL_STATUS_VALUE_COUNT
 };
 
@@ -1913,5 +2114,49 @@ enum glb_fatal_status {
 	(~(~(reg_val) | MCU_STATUS_VALUE_MASK) | \
 	 (((value) << MCU_STATUS_VALUE_SHIFT) & MCU_STATUS_VALUE_MASK))
 
+/* The following register fields are for headers 14.x.6 onwards */
+#define GLB_REQ_STATE_SHIFT GPU_U(12)
+#define GLB_REQ_STATE_MASK (GPU_U(0x7) << GLB_REQ_STATE_SHIFT)
+#define GLB_REQ_STATE_GET(reg_val) (((reg_val)&GLB_REQ_STATE_MASK) >> GLB_REQ_STATE_SHIFT)
+#define GLB_REQ_STATE_SET(reg_val, value)     \
+	(~(~(reg_val) | GLB_REQ_STATE_MASK) | \
+	 (((value) << GLB_REQ_STATE_SHIFT) & GLB_REQ_STATE_MASK))
+/* GLB_REQ_STATE values */
+#define GLB_REQ_STATE_ACTIVE 0x0
+#define GLB_REQ_STATE_HALT 0x1
+#define GLB_REQ_STATE_SLEEP 0x2
+#define GLB_REQ_STATE_SUSPEND 0x3
+/* End of GLB_REQ_STATE values */
+#define GLB_REQ_YIELD_ENABLE_SHIFT GPU_U(15)
+#define GLB_REQ_YIELD_ENABLE_MASK (GPU_U(0x1) << GLB_REQ_YIELD_ENABLE_SHIFT)
+#define GLB_REQ_YIELD_ENABLE_GET(reg_val) \
+	(((reg_val)&GLB_REQ_YIELD_ENABLE_MASK) >> GLB_REQ_YIELD_ENABLE_SHIFT)
+#define GLB_REQ_YIELD_ENABLE_SET(reg_val, value)     \
+	(~(~(reg_val) | GLB_REQ_YIELD_ENABLE_MASK) | \
+	 (((value) << GLB_REQ_YIELD_ENABLE_SHIFT) & GLB_REQ_YIELD_ENABLE_MASK))
+
+#define GLB_ACK_IRQ_MASK_YIELD_ENABLE_SHIFT GPU_U(15)
+#define GLB_ACK_IRQ_MASK_YIELD_ENABLE_MASK (GPU_U(0x1) << GLB_ACK_IRQ_MASK_YIELD_ENABLE_SHIFT)
+#define GLB_ACK_IRQ_MASK_YIELD_ENABLE_GET(reg_val) \
+	(((reg_val)&GLB_ACK_IRQ_MASK_YIELD_ENABLE_MASK) >> GLB_ACK_IRQ_MASK_YIELD_ENABLE_SHIFT)
+#define GLB_ACK_IRQ_MASK_YIELD_ENABLE_SET(reg_val, value)     \
+	(~(~(reg_val) | GLB_ACK_IRQ_MASK_YIELD_ENABLE_MASK) | \
+	 (((value) << GLB_ACK_IRQ_MASK_YIELD_ENABLE_SHIFT) & GLB_ACK_IRQ_MASK_YIELD_ENABLE_MASK))
+
+#define GLB_ACK_STATE_SHIFT GPU_U(12)
+#define GLB_ACK_STATE_MASK (GPU_U(0x7) << GLB_ACK_STATE_SHIFT)
+#define GLB_ACK_STATE_GET(reg_val) (((reg_val)&GLB_ACK_STATE_MASK) >> GLB_ACK_STATE_SHIFT)
+#define GLB_ACK_STATE_SET(reg_val, value)     \
+	(~(~(reg_val) | GLB_ACK_STATE_MASK) | \
+	 (((value) << GLB_ACK_STATE_SHIFT) & GLB_ACK_STATE_MASK))
+/* GLB_ACK_STATE values */
+#define GLB_ACK_STATE_ACTIVE 0x0
+#define GLB_ACK_STATE_HALT 0x1
+#define GLB_ACK_STATE_SLEEP 0x2
+#define GLB_ACK_STATE_SUSPEND 0x3
+/* End of GLB_ACK_STATE values */
+
+#define GLB_ACK_IRQ_MASK_STATE_SHIFT GPU_U(12)
+#define GLB_ACK_IRQ_MASK_STATE_MASK (GPU_U(0x7) << GLB_ACK_IRQ_MASK_STATE_SHIFT)
 
 #endif /* _KBASE_CSF_REGISTERS_H_ */

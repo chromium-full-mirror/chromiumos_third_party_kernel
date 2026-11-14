@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  *
- * (C) COPYRIGHT 2010-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2010-2026 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -200,7 +200,6 @@ int kbase_pm_init_hw(struct kbase_device *kbdev, unsigned int flags);
  */
 void kbase_pm_reset_done(struct kbase_device *kbdev);
 
-#if MALI_USE_CSF
 /**
  * kbase_pm_wait_for_desired_state - Wait for the desired power state to be
  *                                   reached
@@ -222,30 +221,6 @@ void kbase_pm_reset_done(struct kbase_device *kbdev);
  * Return: 0 on success, or -ETIMEDOUT code on timeout error.
  */
 int kbase_pm_wait_for_desired_state(struct kbase_device *kbdev);
-#else
-/**
- * kbase_pm_wait_for_desired_state - Wait for the desired power state to be
- *                                   reached
- * @kbdev: The kbase device structure for the device (must be a valid pointer)
- *
- * Wait for the L2 and shader power state machines to reach the states
- * corresponding to the values of 'l2_desired' and 'shaders_desired'.
- *
- * The usual use-case for this is to ensure cores are 'READY' after performing
- * a GPU Reset.
- *
- * Unlike kbase_pm_update_state(), the caller must not hold hwaccess_lock,
- * because this function will take that lock itself.
- *
- * NOTE: This may not wait until the correct state is reached if there is a
- * power off in progress. To correctly wait for the desired state the caller
- * must ensure that this is not the case by, for example, calling
- * kbase_pm_wait_for_poweroff_work_complete()
- *
- * Return: 0 on success, or -ETIMEDOUT error code on timeout error.
- */
-int kbase_pm_wait_for_desired_state(struct kbase_device *kbdev);
-#endif
 
 /**
  * kbase_pm_killable_wait_for_desired_state - Wait for the desired power state to be
@@ -261,6 +236,23 @@ int kbase_pm_wait_for_desired_state(struct kbase_device *kbdev);
  *         wait was interrupted.
  */
 int kbase_pm_killable_wait_for_desired_state(struct kbase_device *kbdev);
+
+/**
+ * kbase_pm_wait_for_desired_mcu_state - Wait for the desired mcu state to be
+ *                                       reached.
+ * @kbdev: The kbase device structure for the device (must be a valid pointer)
+ *
+ * This function is same as kbase_pm_wait_for_desired_state(), expect that it would
+ * only wait for MCU desired state.
+ *
+ * This is to prevent potential deadlock between the fault handler and any work
+ * attempting to power down the GPU. Power management will not allow L2 power down
+ * and the scheduler lock will most likely be held by the caller.
+ *
+ * Return: 0 on success, or -ETIMEDOUT code on timeout error, -ERESTARTSYS if the
+ *         wait was interrupted.
+ */
+int kbase_pm_wait_for_desired_mcu_state(struct kbase_device *kbdev);
 
 /**
  * kbase_pm_wait_for_l2_powered - Wait for the L2 cache to be powered on
@@ -279,7 +271,6 @@ int kbase_pm_killable_wait_for_desired_state(struct kbase_device *kbdev);
  */
 int kbase_pm_wait_for_l2_powered(struct kbase_device *kbdev);
 
-#if MALI_USE_CSF
 /**
  * kbase_pm_wait_for_cores_down_scale - Wait for the downscaling of shader cores
  *
@@ -308,7 +299,6 @@ int kbase_pm_wait_for_l2_powered(struct kbase_device *kbdev);
  * Return: 0 on success, error code on error or remaining jiffies on timeout.
  */
 int kbase_pm_wait_for_cores_down_scale(struct kbase_device *kbdev);
-#endif
 
 /**
  * kbase_pm_update_dynamic_cores_onoff - Update the L2 and shader power state
@@ -534,14 +524,11 @@ void kbase_pm_runtime_term(struct kbase_device *kbdev);
  * @kbdev: The kbase device structure for the device (must be a valid pointer)
  *
  * Enables access to the GPU registers before power management has powered up
- * the GPU with kbase_pm_powerup().
+ * the GPU.
  *
  * This results in the power management callbacks provided in the driver
  * configuration to get called to turn on power and/or clocks to the GPU. See
  * kbase_pm_callback_conf.
- *
- * This should only be used before power management is powered up with
- * kbase_pm_powerup()
  */
 void kbase_pm_register_access_enable(struct kbase_device *kbdev);
 
@@ -555,9 +542,6 @@ void kbase_pm_register_access_enable(struct kbase_device *kbdev);
  * This results in the power management callbacks provided in the driver
  * configuration to get called to turn off power and/or clocks to the GPU. See
  * kbase_pm_callback_conf
- *
- * This should only be used before power management is powered up with
- * kbase_pm_powerup()
  */
 void kbase_pm_register_access_disable(struct kbase_device *kbdev);
 
@@ -606,7 +590,6 @@ void kbase_pm_get_dvfs_metrics(struct kbase_device *kbdev, struct kbasep_pm_metr
 
 #ifdef CONFIG_MALI_MTK_DVFS
 
-#if MALI_USE_CSF
 /**
  * kbase_platform_dvfs_event - Report utilisation to DVFS code for CSF GPU
  *
@@ -620,24 +603,6 @@ void kbase_pm_get_dvfs_metrics(struct kbase_device *kbdev, struct kbasep_pm_metr
  * Return:         Returns 0 on failure and non zero on success.
  */
 int kbase_platform_dvfs_event(struct kbase_device *kbdev, u32 utilisation);
-#else
-/**
- * kbase_platform_dvfs_event - Report utilisation to DVFS code for JM GPU
- *
- * @kbdev:         The kbase device structure for the device (must be a
- *                 valid pointer)
- * @utilisation:   The current calculated utilisation by the metrics system.
- * @util_gl_share: The current calculated gl share of utilisation.
- * @util_cl_share: The current calculated cl share of utilisation per core
- *                 group.
- * Function provided by platform specific code when DVFS is enabled to allow
- * the power management metrics system to report utilisation.
- *
- * Return:         Returns 0 on failure and non zero on success.
- */
-int kbase_platform_dvfs_event(struct kbase_device *kbdev, u32 utilisation, u32 util_gl_share,
-			      u32 util_cl_share[2]);
-#endif
 
 #endif /* CONFIG_MALI_MTK_DVFS */
 
@@ -704,81 +669,6 @@ void kbase_pm_reset_start_locked(struct kbase_device *kbdev);
  */
 void kbase_pm_reset_complete(struct kbase_device *kbdev);
 
-#if !MALI_USE_CSF
-/**
- * kbase_pm_protected_override_enable - Enable the protected mode override
- * @kbdev: Device pointer
- *
- * When the protected mode override is enabled, all shader cores are requested
- * to power down, and the L2 power state can be controlled by
- * kbase_pm_protected_l2_override().
- *
- * Caller must hold hwaccess_lock.
- */
-void kbase_pm_protected_override_enable(struct kbase_device *kbdev);
-
-/**
- * kbase_pm_protected_override_disable - Disable the protected mode override
- * @kbdev: Device pointer
- *
- * Caller must hold hwaccess_lock.
- */
-void kbase_pm_protected_override_disable(struct kbase_device *kbdev);
-
-/**
- * kbase_pm_protected_l2_override - Control the protected mode L2 override
- * @kbdev: Device pointer
- * @override: true to enable the override, false to disable
- *
- * When the driver is transitioning in or out of protected mode, the L2 cache is
- * forced to power off. This can be overridden to force the L2 cache to power
- * on. This is required to change coherency settings on some GPUs.
- */
-void kbase_pm_protected_l2_override(struct kbase_device *kbdev, bool override);
-
-/**
- * kbase_pm_protected_entry_override_enable - Enable the protected mode entry
- *                                            override
- * @kbdev: Device pointer
- *
- * Initiate a GPU reset and enable the protected mode entry override flag if
- * l2_always_on WA is enabled and platform is fully coherent. If the GPU
- * reset is already ongoing then protected mode entry override flag will not
- * be enabled and function will have to be called again.
- *
- * When protected mode entry override flag is enabled to power down L2 via GPU
- * reset, the GPU reset handling behavior gets changed. For example call to
- * kbase_backend_reset() is skipped, Hw counters are not re-enabled and L2
- * isn't powered up again post reset.
- * This is needed only as a workaround for a Hw issue where explicit power down
- * of L2 causes a glitch. For entering protected mode on fully coherent
- * platforms L2 needs to be powered down to switch to IO coherency mode, so to
- * avoid the glitch GPU reset is used to power down L2. Hence, this function
- * does nothing on systems where the glitch issue isn't present.
- *
- * Caller must hold hwaccess_lock. Should be only called during the transition
- * to enter protected mode.
- *
- * Return: -EAGAIN if a GPU reset was required for the glitch workaround but
- * was already ongoing, otherwise 0.
- */
-int kbase_pm_protected_entry_override_enable(struct kbase_device *kbdev);
-
-/**
- * kbase_pm_protected_entry_override_disable - Disable the protected mode entry
- *                                             override
- * @kbdev: Device pointer
- *
- * This shall be called once L2 has powered down and switch to IO coherency
- * mode has been made. As with kbase_pm_protected_entry_override_enable(),
- * this function does nothing on systems where the glitch issue isn't present.
- *
- * Caller must hold hwaccess_lock. Should be only called during the transition
- * to enter protected mode.
- */
-void kbase_pm_protected_entry_override_disable(struct kbase_device *kbdev);
-#endif
-
 /* If true, the driver should explicitly control corestack power management,
  * instead of relying on the Power Domain Controller.
  */
@@ -795,7 +685,6 @@ extern bool corestack_driver_control;
  */
 bool kbase_pm_is_l2_desired(struct kbase_device *kbdev);
 
-#if MALI_USE_CSF
 /**
  * kbase_pm_is_mcu_desired - Check whether MCU is desired
  *
@@ -821,7 +710,25 @@ bool kbase_pm_is_mcu_desired(struct kbase_device *kbdev);
  */
 bool kbase_pm_is_mcu_inactive(struct kbase_device *kbdev, enum kbase_mcu_state state);
 
-#ifdef KBASE_PM_RUNTIME
+#if MALI_UNIT_TEST && !IS_ENABLED(CONFIG_MALI_MTK_NO_MALI)
+/**
+ * hctl_base_power_down_done - Check the shader core base domains are powered down
+ *
+ * @kbdev:         Pointer to the device
+ * @base_ready:    Bitmask of shader core bases that are ready.
+ * @base_trans:    Bitmask of shader core bases that are transiting.
+ * @shaders_ready: Bitmask of shader cores (shading engines) that are ready.
+ * @neural_ready:  Bitmask of neural cores (neural accelerators) that are ready.
+ *
+ * This function is called to check if the required shader core base domains are
+ * powered down. A shader core base domain is expected to be powered down automatically
+ * when both shading and neural accelerator have been powered down.
+ *
+ * Return: true if required shader core base domains are powered down, otherwise false.
+ */
+bool hctl_base_power_down_done(struct kbase_device *kbdev, u64 base_ready, u64 base_trans,
+			       u64 shaders_ready, u64 neural_ready);
+#endif /* MALI_UNIT_TEST && !IS_ENABLED(CONFIG_MALI_MTK_NO_MALI) */
 
 /**
  * kbase_pm_enable_mcu_db_notification - Enable the Doorbell notification on
@@ -833,8 +740,6 @@ bool kbase_pm_is_mcu_inactive(struct kbase_device *kbdev, enum kbase_mcu_state s
  * when MCU needs to beome active again.
  */
 void kbase_pm_enable_mcu_db_notification(struct kbase_device *kbdev);
-
-#endif /* KBASE_PM_RUNTIME */
 
 /**
  * kbase_pm_idle_groups_sched_suspendable - Check whether the scheduler can be
@@ -885,13 +790,13 @@ static inline bool kbase_pm_no_mcu_core_pwroff(struct kbase_device *kbdev)
 }
 
 /**
- * kbase_pm_mcu_is_in_desired_state - Check if MCU is in stable ON/OFF state.
+ * kbase_pm_mcu_is_in_desired_state_locked - Check if MCU is in stable ON/OFF state.
  *
  * @kbdev: Device pointer
  *
  * Return: true if MCU is in stable ON/OFF state.
  */
-static inline bool kbase_pm_mcu_is_in_desired_state(struct kbase_device *kbdev)
+static inline bool kbase_pm_mcu_is_in_desired_state_locked(struct kbase_device *kbdev)
 {
 	bool in_desired_state = true;
 
@@ -907,18 +812,18 @@ static inline bool kbase_pm_mcu_is_in_desired_state(struct kbase_device *kbdev)
 	return in_desired_state;
 }
 
-#endif
-
 /**
- * kbase_pm_l2_is_in_desired_state - Check if L2 is in stable ON/OFF state.
+ * kbase_pm_l2_is_in_desired_state_locked - Check if L2 is in stable ON/OFF state.
  *
  * @kbdev: Device pointer
  *
  * Return: true if L2 is in stable ON/OFF state.
  */
-static inline bool kbase_pm_l2_is_in_desired_state(struct kbase_device *kbdev)
+static inline bool kbase_pm_l2_is_in_desired_state_locked(struct kbase_device *kbdev)
 {
 	bool in_desired_state = true;
+
+	lockdep_assert_held(&kbdev->hwaccess_lock);
 
 	if (kbase_pm_is_l2_desired(kbdev) && kbdev->pm.backend.l2_state != KBASE_L2_ON)
 		in_desired_state = false;
@@ -937,9 +842,6 @@ static inline bool kbase_pm_l2_is_in_desired_state(struct kbase_device *kbdev)
  */
 static inline void kbase_pm_lock(struct kbase_device *kbdev)
 {
-#if !MALI_USE_CSF
-	mutex_lock(&kbdev->js_data.runpool_mutex);
-#endif /* !MALI_USE_CSF */
 	mutex_lock(&kbdev->pm.lock);
 }
 
@@ -951,12 +853,8 @@ static inline void kbase_pm_lock(struct kbase_device *kbdev)
 static inline void kbase_pm_unlock(struct kbase_device *kbdev)
 {
 	mutex_unlock(&kbdev->pm.lock);
-#if !MALI_USE_CSF
-	mutex_unlock(&kbdev->js_data.runpool_mutex);
-#endif /* !MALI_USE_CSF */
 }
 
-#if MALI_USE_CSF && defined(KBASE_PM_RUNTIME)
 /**
  * kbase_pm_gpu_sleep_allowed - Check if the GPU is allowed to be put in sleep
  *
@@ -978,8 +876,10 @@ static inline bool kbase_pm_gpu_sleep_allowed(struct kbase_device *kbdev)
 	 * A high positive value of autosuspend_delay can be used to keep the
 	 * GPU in sleep state for a long time.
 	 */
+#if IS_ENABLED(CONFIG_PM)
 	if (unlikely(kbdev->dev->power.autosuspend_delay <= 0))
 		return false;
+#endif
 
 	return test_bit(KBASE_GPU_SUPPORTS_GPU_SLEEP, &kbdev->pm.backend.gpu_sleep_allowed);
 }
@@ -997,8 +897,10 @@ static inline bool kbase_pm_gpu_sleep_allowed(struct kbase_device *kbdev)
  */
 static inline bool kbase_pm_fw_sleep_on_idle_allowed(struct kbase_device *kbdev)
 {
+#if IS_ENABLED(CONFIG_PM)
 	if (unlikely(kbdev->dev->power.autosuspend_delay <= 0))
 		return false;
+#endif
 
 	return kbdev->pm.backend.gpu_sleep_allowed == KBASE_GPU_FW_SLEEP_ON_IDLE_ALLOWED;
 }
@@ -1049,7 +951,6 @@ static inline void kbase_pm_disable_db_mirror_interrupt(struct kbase_device *kbd
 		kbdev->pm.backend.db_mirror_interrupt_enabled = false;
 	}
 }
-#endif
 
 /**
  * kbase_pm_l2_allow_mmu_page_migration - L2 state allows MMU page migration or not
@@ -1074,5 +975,19 @@ static inline bool kbase_pm_l2_allow_mmu_page_migration(struct kbase_device *kbd
 	return (backend->l2_state != KBASE_L2_PEND_ON && backend->l2_state != KBASE_L2_PEND_OFF);
 }
 
+/**
+ * kbase_pm_get_domain_status - get pm domain status for particular endpoint
+ *
+ * @kbdev:         The kbase device structure for the device (must be a valid pointer)
+ * @pm_domain:     The pm domain whose status is to be obtained
+ * @endpoint:      The pm domain endpoint number whose status is to be obtained
+ * @domain_status: Value to store pm domain status in.
+ *
+ * This function get status for particular endpoint in pm domain using INSPECT command.
+ *
+ * Return: 0 on success, otherwise a negative error code.
+ */
+int kbase_pm_get_domain_status(struct kbase_device *kbdev, u32 pm_domain, u32 endpoint,
+			       u32 *domain_status);
 
 #endif /* _KBASE_BACKEND_PM_INTERNAL_H_ */

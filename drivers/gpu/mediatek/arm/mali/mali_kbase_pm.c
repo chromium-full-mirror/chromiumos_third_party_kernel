@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note
 /*
  *
- * (C) COPYRIGHT 2010-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2010-2025 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -31,19 +31,8 @@
 #include <mali_kbase_pm.h>
 #include <backend/gpu/mali_kbase_pm_internal.h>
 
-#include <arbiter/mali_kbase_arbiter_pm.h>
 
 #include <backend/gpu/mali_kbase_clk_rate_trace_mgr.h>
-
-int kbase_pm_powerup(struct kbase_device *kbdev, unsigned int flags)
-{
-	return kbase_hwaccess_pm_powerup(kbdev, flags);
-}
-
-void kbase_pm_halt(struct kbase_device *kbdev)
-{
-	kbase_hwaccess_pm_halt(kbdev);
-}
 
 void kbase_pm_context_active(struct kbase_device *kbdev)
 {
@@ -57,54 +46,83 @@ kbasep_pm_context_active_handle_suspend_locked(struct kbase_device *kbdev,
 {
 	int c;
 
+
 	KBASE_DEBUG_ASSERT(kbdev != NULL);
 	dev_dbg(kbdev->dev, "%s - reason = %d, pid = %d\n", __func__, suspend_handler,
 		current->pid);
 	lockdep_assert_held(&kbdev->pm.lock);
 
-#if MALI_USE_CSF
 	/* Check scheduler lock */
 	if (sched_lock_held)
 		lockdep_assert_held(&kbdev->csf.scheduler.lock);
 	else
 		kbase_lockdep_assert_not_held(&kbdev->csf.scheduler.lock);
-#endif
 
-	/* If there is an Arbiter, wait for Arbiter to grant GPU back to KBase
-	 * so suspend request can be handled.
-	 */
-	if (kbase_arbiter_pm_ctx_active_handle_suspend(kbdev, suspend_handler, sched_lock_held))
-		return 1;
 
 	if (kbase_pm_is_suspending(kbdev)) {
 		switch (suspend_handler) {
 		case KBASE_PM_SUSPEND_HANDLER_DONT_REACTIVATE:
-			if (kbdev->pm.active_count != 0)
+			if (atomic_read(&kbdev->pm.active_count) != 0) {
+				/* We have the GPU, we have a non-zero active_count, and we're
+				 * currently suspending. Furthermore we're being told not to
+				 * reactivate.
+				 *
+				 * This means that if the active_count is already >0, we're allowed
+				 *  to increment it further, but not if it's currently zero - in
+				 * which case we'd end up calling kbase_hwaccess_pm_gpu_active(),
+				 * below (in addition to any other related operations, including
+				 * the sending of an arbiter KBASE_VM_REF_EVENT). But the original
+				 * intention of this logic was simply to avoid the
+				 * kbase_hwaccess_pm_gpu_active() call at this point.
+				 *
+				 * Reasons the caller might do this include needing to reset the
+				 * GPU, or the scheduler being told to wake up.  (See
+				 * scheduler_wakeup()).
+				 */
 				break;
+			}
 			fallthrough;
+			/* active_count is zero */
 		case KBASE_PM_SUSPEND_HANDLER_DONT_INCREASE:
+			/* We have the GPU, we're currently suspending, and either the active_count
+			 * is zero, or we've been told not to increase the active_count: bail out.
+			 *
+			 * Use-cases for this include context-termination.
+			 */
 			return 1;
 
 		case KBASE_PM_SUSPEND_HANDLER_NOT_POSSIBLE:
+			/* We have the GPU, we're currently suspending, but we're being told
+			 * suspension isn't possible because there are reasons we want the GPU
+			 * to be active. This doesn't make sense.
+			 */
 			fallthrough;
+		case KBASE_PM_SUSPEND_HANDLER_ALWAYS_INCREASE:
+			break;
 		default:
+			/* Some other unrecognised suspend handler (while we have the GPU and we
+			 * are currently suspending)
+			 */
 			KBASE_DEBUG_ASSERT_MSG(false, "unreachable");
 			break;
 		}
 	}
-	c = ++kbdev->pm.active_count;
+	/* Either we are not suspending, or we are, but we've decided we want to increment the
+	 * active_count anyway.
+	 */
+	c = atomic_inc_return(&kbdev->pm.active_count);
 	KBASE_KTRACE_ADD(kbdev, PM_CONTEXT_ACTIVE, NULL, (u64)c);
 
 	if (c == 1) {
+
 		/* First context active: Power on the GPU and
 		 * any cores requested by the policy
 		 */
 		kbase_hwaccess_pm_gpu_active(kbdev);
-		kbase_arbiter_pm_vm_event(kbdev, KBASE_VM_REF_EVENT);
 		kbase_clk_rate_trace_manager_gpu_active(kbdev);
 	}
 
-	dev_dbg(kbdev->dev, "%s %d\n", __func__, kbdev->pm.active_count);
+	dev_dbg(kbdev->dev, "%s %d\n", __func__, atomic_read(&kbdev->pm.active_count));
 
 	return 0;
 }
@@ -136,12 +154,14 @@ void kbase_pm_context_idle_locked(struct kbase_device *kbdev)
 	KBASE_DEBUG_ASSERT(kbdev != NULL);
 	lockdep_assert_held(&kbdev->pm.lock);
 
-	c = --kbdev->pm.active_count;
+	c = atomic_dec_return(&kbdev->pm.active_count);
 	KBASE_KTRACE_ADD(kbdev, PM_CONTEXT_IDLE, NULL, (u64)c);
 
 	KBASE_DEBUG_ASSERT(c >= 0);
 
-	if (c == 0) {
+	if (c == 1) {
+		kbase_csf_scheduler_pm_single_refcount(kbdev);
+	} else if (c == 0) {
 		/* Last context has gone idle */
 		kbase_hwaccess_pm_gpu_idle(kbdev);
 		kbase_clk_rate_trace_manager_gpu_idle(kbdev);
@@ -153,7 +173,8 @@ void kbase_pm_context_idle_locked(struct kbase_device *kbdev)
 		wake_up(&kbdev->pm.zero_active_count_wait);
 	}
 
-	dev_dbg(kbdev->dev, "%s %d (pid = %d)\n", __func__, kbdev->pm.active_count, current->pid);
+	dev_dbg(kbdev->dev, "%s %d (pid = %d)\n", __func__, atomic_read(&kbdev->pm.active_count),
+		current->pid);
 }
 
 void kbase_pm_context_idle(struct kbase_device *kbdev)
@@ -170,40 +191,20 @@ static void reenable_hwcnt_on_resume(struct kbase_device *kbdev)
 	unsigned long flags;
 
 	/* Re-enable GPU hardware counters */
-#if MALI_USE_CSF
-	kbase_csf_scheduler_spin_lock(kbdev, &flags);
-	kbase_hwcnt_context_enable(kbdev->hwcnt_gpu_ctx);
-	kbase_csf_scheduler_spin_unlock(kbdev, flags);
-#else
-	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
-	kbase_hwcnt_context_enable(kbdev->hwcnt_gpu_ctx);
-	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
-#endif
+	if (kbdev->csf.firmware_hctl_core_pwr) {
+		kbase_csf_scheduler_spin_lock(kbdev, &flags);
+		kbase_hwcnt_context_enable(kbdev->hwcnt_gpu_ctx);
+		kbase_csf_scheduler_spin_unlock(kbdev, flags);
+	}
 
 	/* Resume HW counters intermediaries. */
-#if MALI_USE_CSF
-	if (kbdev->csf.firmware_inited)
-#endif
-	{
+	if (atomic_read(&kbdev->csf.hwcnt.hwcnt_inited))
 		kbase_kinstr_prfcnt_resume(kbdev->kinstr_prfcnt_ctx);
-	}
 }
 
 static void resume_job_scheduling(struct kbase_device *kbdev)
 {
-#if !MALI_USE_CSF
-	/* Resume any blocked atoms (which may cause contexts to be scheduled in
-	 * and dependent atoms to run)
-	 */
-	kbase_resume_suspended_soft_jobs(kbdev);
-
-	/* Resume the Job Scheduler and associated components, and start running
-	 * atoms
-	 */
-	kbasep_js_resume(kbdev);
-#else
 	kbase_csf_scheduler_pm_resume(kbdev);
-#endif
 }
 
 int kbase_pm_driver_suspend(struct kbase_device *kbdev)
@@ -214,17 +215,14 @@ int kbase_pm_driver_suspend(struct kbase_device *kbdev)
 	/* Suspend HW counter intermediaries. This blocks until workers and timers
 	 * are no longer running.
 	 */
-#if MALI_USE_CSF
-	if (kbdev->csf.firmware_inited)
-#endif
-	{
+	if (atomic_read(&kbdev->csf.hwcnt.hwcnt_inited))
 		kbase_kinstr_prfcnt_suspend(kbdev->kinstr_prfcnt_ctx);
-	}
 
 	/* Disable GPU hardware counters.
 	 * This call will block until counters are disabled.
 	 */
-	kbase_hwcnt_context_disable(kbdev->hwcnt_gpu_ctx);
+	if (kbdev->csf.firmware_hctl_core_pwr)
+		kbase_hwcnt_context_disable(kbdev->hwcnt_gpu_ctx);
 
 	mutex_lock(&kbdev->pm.lock);
 	if (WARN_ON(kbase_pm_is_suspending(kbdev))) {
@@ -235,24 +233,6 @@ int kbase_pm_driver_suspend(struct kbase_device *kbdev)
 	kbdev->pm.suspending = true;
 	mutex_unlock(&kbdev->pm.lock);
 
-	if (kbase_has_arbiter(kbdev)) {
-		unsigned long flags;
-
-#if MALI_USE_CSF
-		spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
-		kbase_disjoint_state_up(kbdev);
-		spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
-#else
-		unsigned int i;
-
-		spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
-		kbdev->js_data.runpool_irq.submit_allowed = 0;
-		kbase_disjoint_state_up(kbdev);
-		for (i = 0; i < kbdev->gpu_props.num_job_slots; i++)
-			kbase_job_slot_softstop(kbdev, i, NULL);
-		spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
-#endif
-	}
 
 	/* From now on, the active count will drop towards zero. Sometimes,
 	 * it'll go up briefly before going down again. However, once
@@ -260,15 +240,8 @@ int kbase_pm_driver_suspend(struct kbase_device *kbdev)
 	 * all pm references
 	 */
 
-#if !MALI_USE_CSF
-	/* Suspend job scheduler and associated components, so that it releases all
-	 * the PM active count references
-	 */
-	kbasep_js_suspend(kbdev);
-#else
 	if (kbase_csf_scheduler_pm_suspend(kbdev))
 		goto exit;
-#endif
 
 	scheduling_suspended = true;
 
@@ -278,10 +251,9 @@ int kbase_pm_driver_suspend(struct kbase_device *kbdev)
 	 */
 	dev_dbg(kbdev->dev, ">wait_event - waiting for active_count == 0 (pid = %d)\n",
 		current->pid);
-	wait_event(kbdev->pm.zero_active_count_wait, kbdev->pm.active_count == 0);
+	wait_event(kbdev->pm.zero_active_count_wait, atomic_read(&kbdev->pm.active_count) == 0);
 	dev_dbg(kbdev->dev, ">wait_event - waiting done\n");
 
-#if MALI_USE_CSF
 	/* At this point, any kbase context termination should either have run to
 	 * completion and any further context termination can only begin after
 	 * the system resumes. Therefore, it is now safe to skip taking the context
@@ -289,7 +261,6 @@ int kbase_pm_driver_suspend(struct kbase_device *kbdev)
 	 */
 	if (kbase_csf_kcpu_queue_halt_timers(kbdev))
 		goto exit;
-#endif
 
 	timers_halted = true;
 
@@ -298,33 +269,21 @@ int kbase_pm_driver_suspend(struct kbase_device *kbdev)
 	 */
 	if (kbase_hwaccess_pm_suspend(kbdev)) {
 		/* No early return yet */
-		if (kbase_has_arbiter(kbdev))
-			WARN_ON_ONCE(1);
-		else
-			goto exit;
+		goto exit;
 	}
 
-	if (kbase_has_arbiter(kbdev)) {
-		mutex_lock(&kbdev->pm.arb_vm_state->vm_state_lock);
-		kbase_arbiter_pm_vm_stopped(kbdev);
-		mutex_unlock(&kbdev->pm.arb_vm_state->vm_state_lock);
-	}
 
-#if MALI_USE_CSF
 	kbase_backend_invalidate_gpu_timestamp_offset(kbdev);
-#endif
 
 	return 0;
 
 exit:
 	if (timers_halted) {
-#if MALI_USE_CSF
 		/* Resume the timers in case of suspend failure. But that needs to
 		 * be done before clearing the 'pm.suspending' flag so as to keep the
 		 * context termination blocked.
 		 */
 		kbase_csf_kcpu_queue_resume_timers(kbdev);
-#endif
 	}
 
 	mutex_lock(&kbdev->pm.lock);
@@ -347,20 +306,11 @@ void kbase_pm_driver_resume(struct kbase_device *kbdev, bool arb_gpu_start)
 	/* MUST happen before any pm_context_active calls occur */
 	kbase_hwaccess_pm_resume(kbdev);
 
-	/* Initial active call, to power on the GPU/cores if needed */
-	if (kbase_has_arbiter(kbdev)) {
-		if (kbase_pm_context_active_handle_suspend(
-			    kbdev, (arb_gpu_start ? KBASE_PM_SUSPEND_HANDLER_VM_GPU_GRANTED :
-							  KBASE_PM_SUSPEND_HANDLER_NOT_POSSIBLE)))
-			return;
-	} else
-		kbase_pm_context_active(kbdev);
+	kbase_pm_context_active(kbdev);
 
 	resume_job_scheduling(kbdev);
 
-#if MALI_USE_CSF
 	kbase_csf_kcpu_queue_resume_timers(kbdev);
-#endif
 
 	/* Matching idle call, to power off the GPU/cores if we didn't actually
 	 * need it and the policy doesn't want it on
@@ -379,18 +329,12 @@ int kbase_pm_suspend(struct kbase_device *kbdev)
 {
 	int result = 0;
 
-	if (kbase_has_arbiter(kbdev))
-		kbase_arbiter_pm_vm_event(kbdev, KBASE_VM_OS_SUSPEND_EVENT);
-	else
-		result = kbase_pm_driver_suspend(kbdev);
+	result = kbase_pm_driver_suspend(kbdev);
 
 	return result;
 }
 
 void kbase_pm_resume(struct kbase_device *kbdev)
 {
-	if (kbase_has_arbiter(kbdev))
-		kbase_arbiter_pm_vm_event(kbdev, KBASE_VM_OS_RESUME_EVENT);
-	else
-		kbase_pm_driver_resume(kbdev, false);
+	kbase_pm_driver_resume(kbdev, false);
 }

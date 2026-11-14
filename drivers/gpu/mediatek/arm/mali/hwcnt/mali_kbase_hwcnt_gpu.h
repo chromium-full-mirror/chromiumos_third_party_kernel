@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  *
- * (C) COPYRIGHT 2018-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2018-2026 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -80,6 +80,9 @@ struct kbase_hwcnt_dump_buffer;
  * @KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_CSG2:   Secondary CSG block.
  * @KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_CSG3:   Tertiary CSG block.
  * @KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_CSG_UNDEFINED: Undefined CSG block.
+ * @KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_NEURAL:  Neural Endpoint block.
+ * @KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_NEURAL2: Neural Endpoint (2) block.
+ * @KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_NEURAL_UNDEFINED: Undefined Neural block.
  */
 enum kbase_hwcnt_gpu_v5_block_type {
 	KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_FE,
@@ -103,6 +106,9 @@ enum kbase_hwcnt_gpu_v5_block_type {
 	KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_CSG2,
 	KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_CSG3,
 	KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_CSG_UNDEFINED,
+	KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_NEURAL,
+	KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_NEURAL2,
+	KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_NEURAL_UNDEFINED,
 };
 
 /**
@@ -128,6 +134,7 @@ enum kbase_hwcnt_set {
  * @mmu_l2_bm: MMU_L2 counters selection bitmask.
  * @fw_bm: CSF firmware counters selection bitmask.
  * @csg_bm: CSF CSG counters selection bitmask.
+ * @neural_bm: Neural counters selection bitmask.
  */
 struct kbase_hwcnt_physical_enable_map {
 	u32 fe_bm;
@@ -136,6 +143,7 @@ struct kbase_hwcnt_physical_enable_map {
 	u32 mmu_l2_bm;
 	u32 fw_bm;
 	u32 csg_bm;
+	u32 neural_bm;
 };
 
 /**
@@ -146,6 +154,7 @@ struct kbase_hwcnt_physical_enable_map {
  * @mmu_l2_bm: MMU_L2 counters selection bitmask.
  * @fw_bm: CSF firmware counters selection bitmask.
  * @csg_bm: CSF CSG counters selection bitmask.
+ * @neural_bm: Neural counters selection bitmask.
  */
 struct kbase_hwcnt_enable_cm {
 	u64 fe_bm[2];
@@ -154,6 +163,7 @@ struct kbase_hwcnt_enable_cm {
 	u64 mmu_l2_bm[2];
 	u64 fw_bm[2];
 	u64 csg_bm[2];
+	u64 neural_bm[2];
 };
 
 /*
@@ -175,6 +185,11 @@ enum kbase_hwcnt_physical_set {
  * @prfcnt_values_per_block: Total entries (header + counters) of performance
  *                           counter per block.
  * @has_fw_counters:         Whether the GPU has FW counters available.
+ * @has_nx:                  Indicates whether NX is present.
+ * @nx_core_mask:            Neural Accelerator core mask.
+ * @has_virtual_ids:         Indicates whether the architecture uses virtual shader core IDs.
+ * @has_memsys2:             Indicates whether memory system has
+ *                           secondary performance counters.
  */
 struct kbase_hwcnt_gpu_info {
 	size_t l2_count;
@@ -183,6 +198,10 @@ struct kbase_hwcnt_gpu_info {
 	u8 csg_cnt;
 	size_t prfcnt_values_per_block;
 	bool has_fw_counters;
+	bool has_nx;
+	u64 nx_core_mask;
+	bool has_virtual_ids;
+	bool has_memsys2;
 };
 
 /**
@@ -230,17 +249,33 @@ struct kbase_hwcnt_curr_config {
 };
 
 /**
+ * kbase_hwcnt_num_effective_cores() - Determines the number of effective cores from a sc_mask,
+ *                                     depending on the GPU arch.
+ *
+ * @sc_core_mask:    the GPU's shader-core core mask.
+ * @has_virtual_ids: Whether the GPU has virtual ids.
+ *
+ * Return: the number of shader-cores to assume, when calculating the numbers of HWC blocks that
+ *         will exist.
+ */
+static inline u32 kbase_hwcnt_num_effective_cores(u64 sc_core_mask, bool has_virtual_ids)
+{
+	return has_virtual_ids ? hweight64(sc_core_mask) : fls64(sc_core_mask);
+}
+
+/**
  * kbase_hwcnt_is_block_type_undefined() - Check if a block type is undefined.
  *
  * @blk_type: Hardware counter block type.
  *
  * Return: true if the block type is undefined, else false.
  */
-static inline bool kbase_hwcnt_is_block_type_undefined(const uint64_t blk_type)
+static inline bool kbase_hwcnt_is_block_type_undefined(const u64 blk_type)
 {
 	return (blk_type == KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_FE_UNDEFINED ||
 		blk_type == KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_TILER_UNDEFINED ||
 		blk_type == KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_SC_UNDEFINED ||
+		blk_type == KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_NEURAL_UNDEFINED ||
 		blk_type == KBASE_HWCNT_GPU_V5_BLOCK_TYPE_PERF_MEMSYS_UNDEFINED);
 }
 
@@ -436,6 +471,8 @@ bool kbase_hwcnt_is_block_type_memsys(const enum kbase_hwcnt_gpu_v5_block_type b
 bool kbase_hwcnt_is_block_type_tiler(const enum kbase_hwcnt_gpu_v5_block_type blk_type);
 
 bool kbase_hwcnt_is_block_type_fe(const enum kbase_hwcnt_gpu_v5_block_type blk_type);
+
+bool kbase_hwcnt_is_block_type_neural(const enum kbase_hwcnt_gpu_v5_block_type blk_type);
 
 /**
  * kbase_hwcnt_gpu_enable_map_from_cm() - Builds enable map abstraction from

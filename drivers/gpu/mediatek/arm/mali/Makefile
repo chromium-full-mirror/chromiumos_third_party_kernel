@@ -35,12 +35,13 @@ endif
 CONFIGS :=
 ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
     CONFIG_MALI_MTK ?= m
+    CONFIG_MALI_MTK_CSF_SUPPORT ?= y
     ifeq ($(CONFIG_MALI_MTK),m)
         CONFIG_MALI_MTK_PLATFORM_NAME ?= "devicetree"
         CONFIG_MALI_MTK_TRACE_POWER_GPU_WORK_PERIOD ?= y
         CONFIG_MALI_MTK_GATOR_SUPPORT ?= y
-        CONFIG_MALI_MTK_ARBITRATION ?= n
-        CONFIG_MALI_MTK_PARTITION_MANAGER ?= n
+        CONFIG_MALI_MTK_KUTF_AM_TESTS ?= n
+        CONFIG_MALI_MTK_KUTF_PTM_TESTS ?= n
 
 
         ifneq ($(CONFIG_MALI_MTK_NO_MALI),y)
@@ -79,10 +80,6 @@ ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
                 CONFIG_MALI_MTK_REAL_HW = y
             endif
 
-            ifneq ($(CONFIG_ANDROID), y)
-                CONFIG_MALI_MTK_PAGE_MIGRATION_SUPPORT ?= y
-            endif
-
 
             ifeq ($(CONFIG_MALI_MTK_HW_ERRATA_1485982_NOT_AFFECTED), y)
                 # Prevent misuse when CONFIG_MALI_MTK_HW_ERRATA_1485982_NOT_AFFECTED=y
@@ -109,7 +106,6 @@ ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
             CONFIG_MALI_MTK_CORESTACK = n
             CONFIG_MALI_MTK_LARGE_PAGE_SUPPORT = y
             CONFIG_MALI_MTK_PAGE_MIGRATION = n
-            CONFIG_MALI_MTK_PWRSOFT_765 = n
             CONFIG_MALI_MTK_JOB_DUMP = n
             CONFIG_MALI_MTK_NO_MALI = n
             CONFIG_MALI_MTK_REAL_HW = y
@@ -123,7 +119,7 @@ ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
         endif
 
         ifeq ($(CONFIG_MALI_MTK_DEBUG), y)
-            CONFIG_MALI_MTK_KUTF ?= y
+            CONFIG_MALI_MTK_KUTF ?= n
             ifeq ($(CONFIG_MALI_MTK_KUTF), y)
                 CONFIG_MALI_MTK_KUTF_IRQ_TEST ?= y
                 CONFIG_MALI_MTK_KUTF_CLK_RATE_TRACE ?= y
@@ -149,7 +145,6 @@ ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
         endif
     else
         # Prevent misuse when CONFIG_MALI_MTK=n
-        CONFIG_MALI_MTK_ARBITRATION = n
         CONFIG_MALI_MTK_KUTF = n
         CONFIG_MALI_MTK_KUTF_IRQ_TEST = n
         CONFIG_MALI_MTK_KUTF_CLK_RATE_TRACE = n
@@ -161,8 +156,7 @@ ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
         CONFIG_MALI_MTK \
         CONFIG_MALI_MTK_CSF_SUPPORT \
         CONFIG_MALI_MTK_GATOR_SUPPORT \
-        CONFIG_MALI_MTK_ARBITRATION \
-        CONFIG_MALI_MTK_PARTITION_MANAGER \
+        CONFIG_MALI_MTK_KUTF_PTM_TESTS \
         CONFIG_MALI_MTK_REAL_HW \
         CONFIG_MALI_MTK_DEVFREQ \
         CONFIG_MALI_MTK_DVFS \
@@ -170,13 +164,10 @@ ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
         CONFIG_MALI_MTK_DMA_BUF_LEGACY_COMPAT \
         CONFIG_MALI_MTK_EXPERT \
         CONFIG_MALI_MTK_CORESTACK \
-        CONFIG_MALI_MTK_PAGE_MIGRATION_SUPPORT \
         CONFIG_MALI_MTK_LARGE_PAGE_SUPPORT \
         CONFIG_MALI_MTK_PAGE_MIGRATION \
-        CONFIG_MALI_MTK_PWRSOFT_765 \
         CONFIG_MALI_MTK_JOB_DUMP \
         CONFIG_MALI_MTK_NO_MALI \
-        CONFIG_MALI_MTK_IS_FPGA \
         CONFIG_MALI_MTK_HW_ERRATA_1485982_NOT_AFFECTED \
         CONFIG_MALI_MTK_HW_ERRATA_1485982_USE_CLOCK_ALTERNATIVE \
         CONFIG_MALI_MTK_PRFCNT_SET_PRIMARY \
@@ -191,10 +182,11 @@ ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
         CONFIG_MALI_MTK_KUTF_IRQ_TEST \
         CONFIG_MALI_MTK_KUTF_CLK_RATE_TRACE \
         CONFIG_MALI_MTK_KUTF_MGM_INTEGRATION_TEST \
-        CONFIG_MALI_MTK_XEN \
         CONFIG_MALI_MTK_CORESIGHT \
         CONFIG_MALI_MTK_TRACE_POWER_GPU_WORK_PERIOD
 
+    CONFIGS += \
+        CONFIG_MALI_MTK_KUTF_AM_TESTS
 
 
 endif
@@ -218,18 +210,18 @@ ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
 endif
 
 #
-# EXTRA_CFLAGS to define the custom CONFIGs on out-of-tree build
+# CFLAGS_MODULE to define the custom CONFIGs on out-of-tree build
 #
 # Generate the list of CONFIGs defines with values from CONFIGS.
 # $(value config) is the name of the CONFIG option.
 # When set to y or m, the CONFIG gets defined to 1.
-EXTRA_CFLAGS := $(foreach config,$(CONFIGS), \
+CFLAGS_MODULE := $(foreach config,$(CONFIGS), \
                     $(if $(filter y m,$(value $(value config))), \
                         -D$(value config)=1))
 
 ifeq ($(MALI_KCONFIG_EXT_PREFIX),)
-    EXTRA_CFLAGS += -DCONFIG_MALI_MTK_PLATFORM_NAME='\"$(CONFIG_MALI_MTK_PLATFORM_NAME)\"'
-    EXTRA_CFLAGS += -DCONFIG_MALI_MTK_NO_MALI_DEFAULT_GPU='\"$(CONFIG_MALI_MTK_NO_MALI_DEFAULT_GPU)\"'
+    CFLAGS_MODULE += -DCONFIG_MALI_MTK_PLATFORM_NAME='\"$(CONFIG_MALI_MTK_PLATFORM_NAME)\"'
+    CFLAGS_MODULE += -DCONFIG_MALI_MTK_NO_MALI_DEFAULT_GPU='\"$(CONFIG_MALI_MTK_NO_MALI_DEFAULT_GPU)\"'
 endif
 
 #
@@ -262,6 +254,8 @@ CFLAGS_MODULE += -Wno-sign-compare
 CFLAGS_MODULE += -Wno-shift-negative-value
 # This flag is needed to avoid build errors on older kernels
 CFLAGS_MODULE += $(call cc-option, -Wno-cast-function-type)
+# This flag was added on v6.6 kernel
+CFLAGS_MODULE += $(call cc-option,-Werror=designated-init)
 
 KBUILD_CPPFLAGS += -DKBUILD_EXTRA_WARN1
 
@@ -288,17 +282,17 @@ CFLAGS_MODULE += -Wno-ignored-qualifiers
 ifeq ($(CONFIG_GCOV_KERNEL),y)
     CFLAGS_MODULE += $(call cc-option, -ftest-coverage)
     CFLAGS_MODULE += $(call cc-option, -fprofile-arcs)
-    EXTRA_CFLAGS += -DGCOV_PROFILE=1
+    CFLAGS_MODULE += -DGCOV_PROFILE=1
 endif
 
 ifeq ($(CONFIG_MALI_MTK_KCOV),y)
     CFLAGS_MODULE += $(call cc-option, -fsanitize-coverage=trace-cmp)
-    EXTRA_CFLAGS += -DKCOV=1
-    EXTRA_CFLAGS += -DKCOV_ENABLE_COMPARISONS=1
+    CFLAGS_MODULE += -DKCOV=1
+    CFLAGS_MODULE += -DKCOV_ENABLE_COMPARISONS=1
 endif
 
 all:
-	$(MAKE) -C $(KDIR) M=$(M) $(MAKE_ARGS) EXTRA_CFLAGS="$(EXTRA_CFLAGS)" KBUILD_EXTRA_SYMBOLS="$(EXTRA_SYMBOLS)" modules
+	$(MAKE) -C $(KDIR) M=$(M) $(MAKE_ARGS) CFLAGS_MODULE="$(CFLAGS_MODULE)" KBUILD_EXTRA_SYMBOLS="$(EXTRA_SYMBOLS)" modules
 
 modules_install:
 	$(MAKE) -C $(KDIR) M=$(M) $(MAKE_ARGS) modules_install

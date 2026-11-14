@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  *
- * (C) COPYRIGHT 2010-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2010-2026 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -308,91 +308,25 @@ void __kbase_tlstream_jd_tiler_heap_chunk_alloc(
 	u64 chunk_va
 );
 
-void __kbase_tlstream_tl_js_sched_start(
+void __kbase_tlstream_jd_csf_heap_context_alloc(
 	struct kbase_tlstream *stream,
-	u32 dummy
+	u32 ctx_nr,
+	u64 context_va,
+	u64 context_size
 );
 
-void __kbase_tlstream_tl_js_sched_end(
+void __kbase_tlstream_jd_csf_heap_context_free(
 	struct kbase_tlstream *stream,
-	u32 dummy
+	u32 ctx_nr,
+	u64 context_va
 );
 
-void __kbase_tlstream_tl_jd_submit_atom_start(
+void __kbase_tlstream_jd_as_info(
 	struct kbase_tlstream *stream,
-	const void *atom
-);
-
-void __kbase_tlstream_tl_jd_submit_atom_end(
-	struct kbase_tlstream *stream,
-	const void *atom
-);
-
-void __kbase_tlstream_tl_jd_done_no_lock_start(
-	struct kbase_tlstream *stream,
-	const void *atom
-);
-
-void __kbase_tlstream_tl_jd_done_no_lock_end(
-	struct kbase_tlstream *stream,
-	const void *atom
-);
-
-void __kbase_tlstream_tl_jd_done_start(
-	struct kbase_tlstream *stream,
-	const void *atom
-);
-
-void __kbase_tlstream_tl_jd_done_end(
-	struct kbase_tlstream *stream,
-	const void *atom
-);
-
-void __kbase_tlstream_tl_jd_atom_complete(
-	struct kbase_tlstream *stream,
-	const void *atom
-);
-
-void __kbase_tlstream_tl_run_atom_start(
-	struct kbase_tlstream *stream,
-	const void *atom,
-	u32 atom_nr
-);
-
-void __kbase_tlstream_tl_run_atom_end(
-	struct kbase_tlstream *stream,
-	const void *atom,
-	u32 atom_nr
-);
-
-void __kbase_tlstream_tl_attrib_atom_priority(
-	struct kbase_tlstream *stream,
-	const void *atom,
-	u32 prio
-);
-
-void __kbase_tlstream_tl_attrib_atom_state(
-	struct kbase_tlstream *stream,
-	const void *atom,
-	u32 state
-);
-
-void __kbase_tlstream_tl_attrib_atom_prioritized(
-	struct kbase_tlstream *stream,
-	const void *atom
-);
-
-void __kbase_tlstream_tl_attrib_atom_jit(
-	struct kbase_tlstream *stream,
-	const void *atom,
-	u64 edit_addr,
-	u64 new_addr,
-	u32 jit_flags,
-	u64 mem_flags,
-	u32 j_id,
-	u64 com_pgs,
-	u64 extent,
-	u64 va_pgs
+	u32 as_nr,
+	u64 transtab,
+	u64 memattr,
+	u64 transcfg
 );
 
 void __kbase_tlstream_tl_kbase_new_device(
@@ -404,7 +338,7 @@ void __kbase_tlstream_tl_kbase_new_device(
 	u32 kbase_device_sb_entry_count,
 	u32 kbase_device_has_cross_stream_sync,
 	u32 kbase_device_supports_gpu_sleep,
-	u32 kbase_device_has_vd54d34dbb40917c8cea48cca407a8789413be0db
+	u32 kbase_device_has_neural_accelerator
 );
 
 void __kbase_tlstream_tl_kbase_gpucmdqueue_kick(
@@ -423,6 +357,12 @@ void __kbase_tlstream_tl_kbase_device_program_csg(
 );
 
 void __kbase_tlstream_tl_kbase_device_deprogram_csg(
+	struct kbase_tlstream *stream,
+	u32 kbase_device_id,
+	u32 kbase_device_csg_slot_index
+);
+
+void __kbase_tlstream_tl_kbase_device_protm_enter_csg(
 	struct kbase_tlstream *stream,
 	u32 kbase_device_id,
 	u32 kbase_device_csg_slot_index
@@ -454,17 +394,6 @@ void __kbase_tlstream_tl_kbase_new_ctx(
 );
 
 void __kbase_tlstream_tl_kbase_del_ctx(
-	struct kbase_tlstream *stream,
-	u32 kernel_ctx_id
-);
-
-void __kbase_tlstream_tl_kbase_ctx_assign_as(
-	struct kbase_tlstream *stream,
-	u32 kernel_ctx_id,
-	u32 kbase_device_as_index
-);
-
-void __kbase_tlstream_tl_kbase_ctx_unassign_as(
 	struct kbase_tlstream *stream,
 	u32 kernel_ctx_id
 );
@@ -747,29 +676,162 @@ void __kbase_tlstream_tl_kbase_kcpuqueue_execute_group_suspend_end(
 	u32 execute_error
 );
 
-void __kbase_tlstream_tl_kbase_csffw_fw_reloading(
+void __kbase_tlstream_tl_kbase_device_l2_core_state(
 	struct kbase_tlstream *stream,
-	u64 csffw_cycle
+	u32 kbase_device_id,
+	u64 new_state
 );
 
-void __kbase_tlstream_tl_kbase_csffw_fw_enabling(
+void __kbase_tlstream_tl_kbase_device_mcu_state(
 	struct kbase_tlstream *stream,
-	u64 csffw_cycle
+	u32 kbase_device_id,
+	u64 new_state
 );
 
-void __kbase_tlstream_tl_kbase_csffw_fw_request_sleep(
+void __kbase_tlstream_tl_kbase_device_shader_core_state(
 	struct kbase_tlstream *stream,
-	u64 csffw_cycle
+	u32 kbase_device_id,
+	u64 new_state
 );
 
-void __kbase_tlstream_tl_kbase_csffw_fw_request_wakeup(
+void __kbase_tlstream_jit_alloc(
 	struct kbase_tlstream *stream,
-	u64 csffw_cycle
+	u32 kernel_ctx_id,
+	u64 virtual_address,
+	u64 va_pages,
+	u64 commit_pages
 );
 
-void __kbase_tlstream_tl_kbase_csffw_fw_request_halt(
+void __kbase_tlstream_jit_grow_on_fault(
 	struct kbase_tlstream *stream,
-	u64 csffw_cycle
+	u32 kernel_ctx_id,
+	u64 start_va,
+	u64 fault_va,
+	u64 new_pages
+);
+
+void __kbase_tlstream_jit_free(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 virtual_address,
+	u64 va_pages,
+	u64 commit_pages
+);
+
+void __kbase_tlstream_tiler_heap_init(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	const void *heap,
+	u64 heap_id,
+	u64 chunk_size
+);
+
+void __kbase_tlstream_tiler_heap_term(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	const void *heap
+);
+
+void __kbase_tlstream_tiler_heap_chunk_alloc(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	const void *heap,
+	u64 chunk
+);
+
+void __kbase_tlstream_tiler_heap_chunk_free(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	const void *heap,
+	u64 chunk
+);
+
+void __kbase_tlstream_tiler_heap_context_alloc(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	const void *heap,
+	u64 heap_ctx,
+	u64 heap_ctx_page_count
+);
+
+void __kbase_tlstream_tiler_heap_context_free(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	const void *heap
+);
+
+void __kbase_tlstream_phy_pages_alloc(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 pages,
+	u64 new_total_pages
+);
+
+void __kbase_tlstream_phy_pages_free(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 pages,
+	u64 new_total_pages
+);
+
+void __kbase_tlstream_region_alloc(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 va,
+	u64 size,
+	u64 initial_commit,
+	u64 extension,
+	u64 flags
+);
+
+void __kbase_tlstream_region_free(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 va,
+	u64 size,
+	u64 committed_pages
+);
+
+void __kbase_tlstream_region_commit(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 va,
+	u64 size,
+	u64 old_pages,
+	u64 new_pages
+);
+
+void __kbase_tlstream_region_grow_on_fault(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 start_va,
+	u64 fault_va,
+	u64 size,
+	u64 old_pages,
+	u64 new_pages
+);
+
+void __kbase_tlstream_region_shrink(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 va,
+	u64 size,
+	u64 old_pages,
+	u64 new_pages
+);
+
+void __kbase_tlstream_region_evictable_make(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 va,
+	u64 size
+);
+
+void __kbase_tlstream_region_evictable_unmake(
+	struct kbase_tlstream *stream,
+	u32 kernel_ctx_id,
+	u64 va,
+	u64 size
 );
 
 void __kbase_tlstream_tl_kbase_csffw_fw_disabling(
@@ -832,7 +894,8 @@ void __kbase_tlstream_aux_tiler_heap_stats(
 	u32 chunk_size,
 	u32 chunk_count,
 	u32 target_in_flight,
-	u32 nr_in_flight
+	u32 nr_in_flight,
+	u64 buf_desc_va
 );
 
 void __kbase_tlstream_aux_event_job_slot(
@@ -862,15 +925,6 @@ void __kbase_tlstream_aux_mmu_command(
 	u32 mmu_lock_page_num
 );
 
-void __kbase_tlstream_aux_protected_leave_start(
-	struct kbase_tlstream *stream,
-	const void *gpu
-);
-
-void __kbase_tlstream_aux_protected_leave_end(
-	struct kbase_tlstream *stream,
-	const void *gpu
-);
 
 struct kbase_tlstream;
 
@@ -1695,323 +1749,77 @@ struct kbase_tlstream;
 	} while (0)
 
 /**
- * KBASE_TLSTREAM_TL_JS_SCHED_START - Scheduling starts
+ * KBASE_TLSTREAM_JD_CSF_HEAP_CONTEXT_ALLOC - CSF Heap Context Allocation
  *
  * @kbdev: Kbase device
- * @dummy: dummy argument
+ * @ctx_nr: Kernel context number
+ * @context_va: Virtual start address of the CSF heap context
+ * @context_size: The size of the CSF heap context in bytes
  */
-#define KBASE_TLSTREAM_TL_JS_SCHED_START(	\
+#define KBASE_TLSTREAM_JD_CSF_HEAP_CONTEXT_ALLOC(	\
 	kbdev,	\
-	dummy	\
+	ctx_nr,	\
+	context_va,	\
+	context_size	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
 		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_js_sched_start(	\
+			__kbase_tlstream_jd_csf_heap_context_alloc(	\
 				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				dummy	\
+				ctx_nr,	\
+				context_va,	\
+				context_size	\
 				);	\
 	} while (0)
 
 /**
- * KBASE_TLSTREAM_TL_JS_SCHED_END - Scheduling ends
+ * KBASE_TLSTREAM_JD_CSF_HEAP_CONTEXT_FREE - CSF Heap Context Free
  *
  * @kbdev: Kbase device
- * @dummy: dummy argument
+ * @ctx_nr: Kernel context number
+ * @context_va: Virtual start address of the CSF heap context
  */
-#define KBASE_TLSTREAM_TL_JS_SCHED_END(	\
+#define KBASE_TLSTREAM_JD_CSF_HEAP_CONTEXT_FREE(	\
 	kbdev,	\
-	dummy	\
+	ctx_nr,	\
+	context_va	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
 		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_js_sched_end(	\
+			__kbase_tlstream_jd_csf_heap_context_free(	\
 				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				dummy	\
+				ctx_nr,	\
+				context_va	\
 				);	\
 	} while (0)
 
 /**
- * KBASE_TLSTREAM_TL_JD_SUBMIT_ATOM_START - Submitting an atom starts
+ * KBASE_TLSTREAM_JD_AS_INFO - address space attributes
  *
  * @kbdev: Kbase device
- * @atom: Atom identifier
+ * @as_nr: Address space number
+ * @transtab: Configuration of the TRANSTAB register
+ * @memattr: Configuration of the MEMATTR register
+ * @transcfg: Configuration of the TRANSCFG register (or zero if not present)
  */
-#define KBASE_TLSTREAM_TL_JD_SUBMIT_ATOM_START(	\
+#define KBASE_TLSTREAM_JD_AS_INFO(	\
 	kbdev,	\
-	atom	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_jd_submit_atom_start(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_JD_SUBMIT_ATOM_END - Submitting an atom ends
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- */
-#define KBASE_TLSTREAM_TL_JD_SUBMIT_ATOM_END(	\
-	kbdev,	\
-	atom	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_jd_submit_atom_end(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_JD_DONE_NO_LOCK_START - Within function kbase_jd_done_nolock
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- */
-#define KBASE_TLSTREAM_TL_JD_DONE_NO_LOCK_START(	\
-	kbdev,	\
-	atom	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_jd_done_no_lock_start(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_JD_DONE_NO_LOCK_END - Within function kbase_jd_done_nolock - end
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- */
-#define KBASE_TLSTREAM_TL_JD_DONE_NO_LOCK_END(	\
-	kbdev,	\
-	atom	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_jd_done_no_lock_end(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_JD_DONE_START - Start of kbase_jd_done
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- */
-#define KBASE_TLSTREAM_TL_JD_DONE_START(	\
-	kbdev,	\
-	atom	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_jd_done_start(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_JD_DONE_END - End of kbase_jd_done
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- */
-#define KBASE_TLSTREAM_TL_JD_DONE_END(	\
-	kbdev,	\
-	atom	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_jd_done_end(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_JD_ATOM_COMPLETE - Atom marked complete
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- */
-#define KBASE_TLSTREAM_TL_JD_ATOM_COMPLETE(	\
-	kbdev,	\
-	atom	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_jd_atom_complete(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_RUN_ATOM_START - Running of atom starts
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- * @atom_nr: Sequential number of an atom
- */
-#define KBASE_TLSTREAM_TL_RUN_ATOM_START(	\
-	kbdev,	\
-	atom,	\
-	atom_nr	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_run_atom_start(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom,	\
-				atom_nr	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_RUN_ATOM_END - Running of atom ends
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- * @atom_nr: Sequential number of an atom
- */
-#define KBASE_TLSTREAM_TL_RUN_ATOM_END(	\
-	kbdev,	\
-	atom,	\
-	atom_nr	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & TLSTREAM_ENABLED)	\
-			__kbase_tlstream_tl_run_atom_end(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom,	\
-				atom_nr	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_ATTRIB_ATOM_PRIORITY - atom priority
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- * @prio: Atom priority
- */
-#define KBASE_TLSTREAM_TL_ATTRIB_ATOM_PRIORITY(	\
-	kbdev,	\
-	atom,	\
-	prio	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_LATENCY_TRACEPOINTS)	\
-			__kbase_tlstream_tl_attrib_atom_priority(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom,	\
-				prio	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_ATTRIB_ATOM_STATE - atom state
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- * @state: Atom state
- */
-#define KBASE_TLSTREAM_TL_ATTRIB_ATOM_STATE(	\
-	kbdev,	\
-	atom,	\
-	state	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_LATENCY_TRACEPOINTS)	\
-			__kbase_tlstream_tl_attrib_atom_state(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom,	\
-				state	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_ATTRIB_ATOM_PRIORITIZED - atom caused priority change
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- */
-#define KBASE_TLSTREAM_TL_ATTRIB_ATOM_PRIORITIZED(	\
-	kbdev,	\
-	atom	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_LATENCY_TRACEPOINTS)	\
-			__kbase_tlstream_tl_attrib_atom_prioritized(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_TL_ATTRIB_ATOM_JIT - jit done for atom
- *
- * @kbdev: Kbase device
- * @atom: Atom identifier
- * @edit_addr: Address edited by jit
- * @new_addr: Address placed into the edited location
- * @jit_flags: Flags specifying the special requirements for the JIT allocation.
- * @mem_flags: Flags defining the properties of a memory region
- * @j_id: Unique ID provided by the caller, this is used to pair allocation and free requests.
- * @com_pgs: The minimum number of physical pages which should back the allocation.
- * @extent: Granularity of physical pages to grow the allocation by during a fault.
- * @va_pgs: The minimum number of virtual pages required
- */
-#define KBASE_TLSTREAM_TL_ATTRIB_ATOM_JIT(	\
-	kbdev,	\
-	atom,	\
-	edit_addr,	\
-	new_addr,	\
-	jit_flags,	\
-	mem_flags,	\
-	j_id,	\
-	com_pgs,	\
-	extent,	\
-	va_pgs	\
+	as_nr,	\
+	transtab,	\
+	memattr,	\
+	transcfg	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
 		if (enabled & BASE_TLSTREAM_JOB_DUMPING_ENABLED)	\
-			__kbase_tlstream_tl_attrib_atom_jit(	\
+			__kbase_tlstream_jd_as_info(	\
 				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				atom,	\
-				edit_addr,	\
-				new_addr,	\
-				jit_flags,	\
-				mem_flags,	\
-				j_id,	\
-				com_pgs,	\
-				extent,	\
-				va_pgs	\
+				as_nr,	\
+				transtab,	\
+				memattr,	\
+				transcfg	\
 				);	\
 	} while (0)
 
@@ -2026,9 +1834,8 @@ struct kbase_tlstream;
  * @kbase_device_sb_entry_count: The number of entries each scoreboard set in the physical hardware has available
  * @kbase_device_has_cross_stream_sync: Whether cross-stream synchronization is supported
  * @kbase_device_supports_gpu_sleep: Whether GPU sleep is supported
- * @kbase_device_has_vd54d34dbb40917c8cea48cca407a8789413be0db: Whether v34932631451e2dea4ed0fab0025a0d2767d5e427 is supported
+ * @kbase_device_has_neural_accelerator: Whether neural accelerator is supported
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_NEW_DEVICE(	\
 	kbdev,	\
 	kbase_device_id,	\
@@ -2038,7 +1845,7 @@ struct kbase_tlstream;
 	kbase_device_sb_entry_count,	\
 	kbase_device_has_cross_stream_sync,	\
 	kbase_device_supports_gpu_sleep,	\
-	kbase_device_has_vd54d34dbb40917c8cea48cca407a8789413be0db	\
+	kbase_device_has_neural_accelerator	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
@@ -2052,23 +1859,9 @@ struct kbase_tlstream;
 				kbase_device_sb_entry_count,	\
 				kbase_device_has_cross_stream_sync,	\
 				kbase_device_supports_gpu_sleep,	\
-				kbase_device_has_vd54d34dbb40917c8cea48cca407a8789413be0db	\
+				kbase_device_has_neural_accelerator	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_NEW_DEVICE(	\
-	kbdev,	\
-	kbase_device_id,	\
-	kbase_device_gpu_core_count,	\
-	kbase_device_max_num_csgs,	\
-	kbase_device_as_count,	\
-	kbase_device_sb_entry_count,	\
-	kbase_device_has_cross_stream_sync,	\
-	kbase_device_supports_gpu_sleep,	\
-	kbase_device_has_vd54d34dbb40917c8cea48cca407a8789413be0db	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_GPUCMDQUEUE_KICK - Kernel receives a request to process new GPU queue instructions
@@ -2077,7 +1870,6 @@ struct kbase_tlstream;
  * @kernel_ctx_id: Unique ID for the KBase Context
  * @buffer_gpu_addr: Address of the GPU queue's command buffer
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_GPUCMDQUEUE_KICK(	\
 	kbdev,	\
 	kernel_ctx_id,	\
@@ -2092,14 +1884,6 @@ struct kbase_tlstream;
 				buffer_gpu_addr	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_GPUCMDQUEUE_KICK(	\
-	kbdev,	\
-	kernel_ctx_id,	\
-	buffer_gpu_addr	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_DEVICE_PROGRAM_CSG - CSG is programmed to a slot
@@ -2111,7 +1895,6 @@ struct kbase_tlstream;
  * @kbase_device_csg_slot_index: The index of the slot in the scheduler being programmed
  * @kbase_device_csg_slot_resuming: Whether the csg is being resumed
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_DEVICE_PROGRAM_CSG(	\
 	kbdev,	\
 	kbase_device_id,	\
@@ -2132,17 +1915,6 @@ struct kbase_tlstream;
 				kbase_device_csg_slot_resuming	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_DEVICE_PROGRAM_CSG(	\
-	kbdev,	\
-	kbase_device_id,	\
-	kernel_ctx_id,	\
-	gpu_cmdq_grp_handle,	\
-	kbase_device_csg_slot_index,	\
-	kbase_device_csg_slot_resuming	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_DEVICE_DEPROGRAM_CSG - CSG is deprogrammed from a slot
@@ -2151,7 +1923,6 @@ struct kbase_tlstream;
  * @kbase_device_id: The ID of the physical hardware
  * @kbase_device_csg_slot_index: The index of the slot in the scheduler whose CSG is being deprogrammed
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_DEVICE_DEPROGRAM_CSG(	\
 	kbdev,	\
 	kbase_device_id,	\
@@ -2166,14 +1937,28 @@ struct kbase_tlstream;
 				kbase_device_csg_slot_index	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_DEVICE_DEPROGRAM_CSG(	\
+
+/**
+ * KBASE_TLSTREAM_TL_KBASE_DEVICE_PROTM_ENTER_CSG - CSG slot is entering protected mode
+ *
+ * @kbdev: Kbase device
+ * @kbase_device_id: The ID of the physical hardware
+ * @kbase_device_csg_slot_index: The index of the slot in the scheduler whose CSG has entered PMODE
+ */
+#define KBASE_TLSTREAM_TL_KBASE_DEVICE_PROTM_ENTER_CSG(	\
 	kbdev,	\
 	kbase_device_id,	\
 	kbase_device_csg_slot_index	\
 	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tl_kbase_device_protm_enter_csg(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kbase_device_id,	\
+				kbase_device_csg_slot_index	\
+				);	\
+	} while (0)
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_DEVICE_HALTING_CSG - CSG is halting
@@ -2183,7 +1968,6 @@ struct kbase_tlstream;
  * @kbase_device_csg_slot_index: The index of the slot in the scheduler whose CSG is being halted
  * @kbase_device_csg_slot_suspending: Whether the csg is being suspended
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_DEVICE_HALTING_CSG(	\
 	kbdev,	\
 	kbase_device_id,	\
@@ -2200,15 +1984,6 @@ struct kbase_tlstream;
 				kbase_device_csg_slot_suspending	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_DEVICE_HALTING_CSG(	\
-	kbdev,	\
-	kbase_device_id,	\
-	kbase_device_csg_slot_index,	\
-	kbase_device_csg_slot_suspending	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_DEVICE_SUSPEND_CSG - CSG is suspended
@@ -2217,7 +1992,6 @@ struct kbase_tlstream;
  * @kbase_device_id: The ID of the physical hardware
  * @kbase_device_csg_slot_index: The index of the slot in the scheduler whose CSG is being suspended
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_DEVICE_SUSPEND_CSG(	\
 	kbdev,	\
 	kbase_device_id,	\
@@ -2232,14 +2006,6 @@ struct kbase_tlstream;
 				kbase_device_csg_slot_index	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_DEVICE_SUSPEND_CSG(	\
-	kbdev,	\
-	kbase_device_id,	\
-	kbase_device_csg_slot_index	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_DEVICE_CSG_IDLE - KBase device is notified that CSG is idle.
@@ -2248,7 +2014,6 @@ struct kbase_tlstream;
  * @kbase_device_id: The ID of the physical hardware
  * @kbase_device_csg_slot_index: The index of the slot in the scheduler whose CSG for which we are receiving an idle notification
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_DEVICE_CSG_IDLE(	\
 	kbdev,	\
 	kbase_device_id,	\
@@ -2263,14 +2028,6 @@ struct kbase_tlstream;
 				kbase_device_csg_slot_index	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_DEVICE_CSG_IDLE(	\
-	kbdev,	\
-	kbase_device_id,	\
-	kbase_device_csg_slot_index	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_NEW_CTX - New KBase Context
@@ -2279,7 +2036,6 @@ struct kbase_tlstream;
  * @kernel_ctx_id: Unique ID for the KBase Context
  * @kbase_device_id: The ID of the physical hardware
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_NEW_CTX(	\
 	kbdev,	\
 	kernel_ctx_id,	\
@@ -2294,14 +2050,6 @@ struct kbase_tlstream;
 				kbase_device_id	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_NEW_CTX(	\
-	kbdev,	\
-	kernel_ctx_id,	\
-	kbase_device_id	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_DEL_CTX - Delete KBase Context
@@ -2309,7 +2057,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kernel_ctx_id: Unique ID for the KBase Context
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_DEL_CTX(	\
 	kbdev,	\
 	kernel_ctx_id	\
@@ -2322,71 +2069,6 @@ struct kbase_tlstream;
 				kernel_ctx_id	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_DEL_CTX(	\
-	kbdev,	\
-	kernel_ctx_id	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
-
-/**
- * KBASE_TLSTREAM_TL_KBASE_CTX_ASSIGN_AS - Address Space is assigned to a KBase context
- *
- * @kbdev: Kbase device
- * @kernel_ctx_id: Unique ID for the KBase Context
- * @kbase_device_as_index: The index of the device address space being assigned
- */
-#if MALI_USE_CSF
-#define KBASE_TLSTREAM_TL_KBASE_CTX_ASSIGN_AS(	\
-	kbdev,	\
-	kernel_ctx_id,	\
-	kbase_device_as_index	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
-			__kbase_tlstream_tl_kbase_ctx_assign_as(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				kernel_ctx_id,	\
-				kbase_device_as_index	\
-				);	\
-	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CTX_ASSIGN_AS(	\
-	kbdev,	\
-	kernel_ctx_id,	\
-	kbase_device_as_index	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
-
-/**
- * KBASE_TLSTREAM_TL_KBASE_CTX_UNASSIGN_AS - Address Space is unassigned from a KBase context
- *
- * @kbdev: Kbase device
- * @kernel_ctx_id: Unique ID for the KBase Context
- */
-#if MALI_USE_CSF
-#define KBASE_TLSTREAM_TL_KBASE_CTX_UNASSIGN_AS(	\
-	kbdev,	\
-	kernel_ctx_id	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
-			__kbase_tlstream_tl_kbase_ctx_unassign_as(	\
-				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				kernel_ctx_id	\
-				);	\
-	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CTX_UNASSIGN_AS(	\
-	kbdev,	\
-	kernel_ctx_id	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_NEW_KCPUQUEUE - New KCPU Queue
@@ -2397,7 +2079,6 @@ struct kbase_tlstream;
  * @kernel_ctx_id: Unique ID for the KBase Context
  * @kcpuq_num_pending_cmds: Number of commands already enqueued in the KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_NEW_KCPUQUEUE(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2416,16 +2097,6 @@ struct kbase_tlstream;
 				kcpuq_num_pending_cmds	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_NEW_KCPUQUEUE(	\
-	kbdev,	\
-	kcpu_queue,	\
-	kcpu_queue_id,	\
-	kernel_ctx_id,	\
-	kcpuq_num_pending_cmds	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_DEL_KCPUQUEUE - Delete KCPU Queue
@@ -2433,7 +2104,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_DEL_KCPUQUEUE(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -2446,13 +2116,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_DEL_KCPUQUEUE(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_FENCE_SIGNAL - KCPU Queue enqueues Signal on Fence
@@ -2461,7 +2124,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @fence: Fence object handle
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_FENCE_SIGNAL(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2476,14 +2138,6 @@ struct kbase_tlstream;
 				fence	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_FENCE_SIGNAL(	\
-	kbdev,	\
-	kcpu_queue,	\
-	fence	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_FENCE_WAIT - KCPU Queue enqueues Wait on Fence
@@ -2492,7 +2146,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @fence: Fence object handle
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_FENCE_WAIT(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2507,14 +2160,6 @@ struct kbase_tlstream;
 				fence	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_FENCE_WAIT(	\
-	kbdev,	\
-	kcpu_queue,	\
-	fence	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_WAIT - KCPU Queue enqueues Wait on Cross Queue Sync Object
@@ -2525,7 +2170,6 @@ struct kbase_tlstream;
  * @compare_value: Semaphore value that should be exceeded for the WAIT to pass
  * @inherit_error: Flag which indicates if the CQS object error state should be inherited by the queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_WAIT(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2544,16 +2188,6 @@ struct kbase_tlstream;
 				inherit_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_WAIT(	\
-	kbdev,	\
-	kcpu_queue,	\
-	cqs_obj_gpu_addr,	\
-	compare_value,	\
-	inherit_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_SET - KCPU Queue enqueues Set on Cross Queue Sync Object
@@ -2562,7 +2196,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @cqs_obj_gpu_addr: CQS Object GPU pointer
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_SET(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2577,14 +2210,6 @@ struct kbase_tlstream;
 				cqs_obj_gpu_addr	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_SET(	\
-	kbdev,	\
-	kcpu_queue,	\
-	cqs_obj_gpu_addr	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_WAIT_OPERATION - KCPU Queue enqueues Wait Operation on Cross Queue Sync Object
@@ -2597,7 +2222,6 @@ struct kbase_tlstream;
  * @data_type: Data type of a CQS Object's value
  * @inherit_error: Flag which indicates if the CQS object error state should be inherited by the queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_WAIT_OPERATION(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2620,18 +2244,6 @@ struct kbase_tlstream;
 				inherit_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_WAIT_OPERATION(	\
-	kbdev,	\
-	kcpu_queue,	\
-	cqs_obj_gpu_addr,	\
-	compare_value,	\
-	condition,	\
-	data_type,	\
-	inherit_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_SET_OPERATION - KCPU Queue enqueues Set Operation on Cross Queue Sync Object
@@ -2643,7 +2255,6 @@ struct kbase_tlstream;
  * @operation: Operation type performed on semaphore value (SET or ADD)
  * @data_type: Data type of a CQS Object's value
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_SET_OPERATION(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2664,17 +2275,6 @@ struct kbase_tlstream;
 				data_type	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_CQS_SET_OPERATION(	\
-	kbdev,	\
-	kcpu_queue,	\
-	cqs_obj_gpu_addr,	\
-	value,	\
-	operation,	\
-	data_type	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_MAP_IMPORT - KCPU Queue enqueues Map Import
@@ -2683,7 +2283,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @map_import_buf_gpu_addr: Map import buffer GPU pointer
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_MAP_IMPORT(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2698,14 +2297,6 @@ struct kbase_tlstream;
 				map_import_buf_gpu_addr	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_MAP_IMPORT(	\
-	kbdev,	\
-	kcpu_queue,	\
-	map_import_buf_gpu_addr	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_UNMAP_IMPORT - KCPU Queue enqueues Unmap Import
@@ -2714,7 +2305,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @map_import_buf_gpu_addr: Map import buffer GPU pointer
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_UNMAP_IMPORT(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2729,14 +2319,6 @@ struct kbase_tlstream;
 				map_import_buf_gpu_addr	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_UNMAP_IMPORT(	\
-	kbdev,	\
-	kcpu_queue,	\
-	map_import_buf_gpu_addr	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_UNMAP_IMPORT_FORCE - KCPU Queue enqueues Unmap Import ignoring reference count
@@ -2745,7 +2327,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @map_import_buf_gpu_addr: Map import buffer GPU pointer
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_UNMAP_IMPORT_FORCE(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2760,14 +2341,6 @@ struct kbase_tlstream;
 				map_import_buf_gpu_addr	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_UNMAP_IMPORT_FORCE(	\
-	kbdev,	\
-	kcpu_queue,	\
-	map_import_buf_gpu_addr	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_ENQUEUE_JIT_ALLOC - Begin array of KCPU Queue enqueues JIT Alloc
@@ -2775,7 +2348,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_ENQUEUE_JIT_ALLOC(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -2788,13 +2360,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_ENQUEUE_JIT_ALLOC(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_ENQUEUE_JIT_ALLOC - Array item of KCPU Queue enqueues JIT Alloc
@@ -2811,7 +2376,6 @@ struct kbase_tlstream;
  * @jit_alloc_flags: Flags specifying the special requirements for the JIT allocation
  * @jit_alloc_usage_id: A hint about which allocation should be reused. The kernel should attempt to use a previous allocation with the same usage_id
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_ENQUEUE_JIT_ALLOC(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2842,22 +2406,6 @@ struct kbase_tlstream;
 				jit_alloc_usage_id	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_ENQUEUE_JIT_ALLOC(	\
-	kbdev,	\
-	kcpu_queue,	\
-	jit_alloc_gpu_alloc_addr_dest,	\
-	jit_alloc_va_pages,	\
-	jit_alloc_commit_pages,	\
-	jit_alloc_extent,	\
-	jit_alloc_jit_id,	\
-	jit_alloc_bin_id,	\
-	jit_alloc_max_allocations,	\
-	jit_alloc_flags,	\
-	jit_alloc_usage_id	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_ENQUEUE_JIT_ALLOC - End array of KCPU Queue enqueues JIT Alloc
@@ -2865,7 +2413,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_ENQUEUE_JIT_ALLOC(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -2878,13 +2425,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_ENQUEUE_JIT_ALLOC(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_ENQUEUE_JIT_FREE - Begin array of KCPU Queue enqueues JIT Free
@@ -2892,7 +2432,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_ENQUEUE_JIT_FREE(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -2905,13 +2444,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_ENQUEUE_JIT_FREE(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_ENQUEUE_JIT_FREE - Array item of KCPU Queue enqueues JIT Free
@@ -2920,7 +2452,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @jit_alloc_jit_id: Unique ID provided by the caller, this is used to pair allocation and free requests. Zero is not a valid value
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_ENQUEUE_JIT_FREE(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -2935,14 +2466,6 @@ struct kbase_tlstream;
 				jit_alloc_jit_id	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_ENQUEUE_JIT_FREE(	\
-	kbdev,	\
-	kcpu_queue,	\
-	jit_alloc_jit_id	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_ENQUEUE_JIT_FREE - End array of KCPU Queue enqueues JIT Free
@@ -2950,7 +2473,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_ENQUEUE_JIT_FREE(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -2963,13 +2485,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_ENQUEUE_JIT_FREE(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_ERROR_BARRIER - KCPU Queue enqueues Error Barrier
@@ -2977,7 +2492,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_ERROR_BARRIER(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -2990,13 +2504,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_ERROR_BARRIER(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_GROUP_SUSPEND - KCPU Queue enqueues Group Suspend
@@ -3006,7 +2513,6 @@ struct kbase_tlstream;
  * @group_suspend_buf: Pointer to the suspend buffer structure
  * @gpu_cmdq_grp_handle: GPU Command Queue Group handle which will match userspace
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_GROUP_SUSPEND(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3023,15 +2529,6 @@ struct kbase_tlstream;
 				gpu_cmdq_grp_handle	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_ENQUEUE_GROUP_SUSPEND(	\
-	kbdev,	\
-	kcpu_queue,	\
-	group_suspend_buf,	\
-	gpu_cmdq_grp_handle	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_SIGNAL_START - KCPU Queue starts a Signal on Fence
@@ -3039,7 +2536,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_SIGNAL_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3052,13 +2548,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_SIGNAL_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_SIGNAL_END - KCPU Queue ends a Signal on Fence
@@ -3067,7 +2556,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_SIGNAL_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3082,14 +2570,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_SIGNAL_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_WAIT_START - KCPU Queue starts a Wait on Fence
@@ -3097,7 +2577,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_WAIT_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3110,13 +2589,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_WAIT_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_WAIT_END - KCPU Queue ends a Wait on Fence
@@ -3125,7 +2597,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_WAIT_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3140,14 +2611,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_FENCE_WAIT_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_START - KCPU Queue starts a Wait on Cross Queue Sync Object
@@ -3155,7 +2618,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3168,13 +2630,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_END - KCPU Queue ends a Wait on Cross Queue Sync Object
@@ -3183,7 +2638,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3198,14 +2652,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_SET - KCPU Queue executes a Set on Cross Queue Sync Object
@@ -3214,7 +2660,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_SET(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3229,14 +2674,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_SET(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_OPERATION_START - KCPU Queue starts a Wait Operation on Cross Queue Sync Object
@@ -3244,7 +2681,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_OPERATION_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3257,13 +2693,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_OPERATION_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_OPERATION_END - KCPU Queue ends a Wait Operation on Cross Queue Sync Object
@@ -3272,7 +2701,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_OPERATION_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3287,14 +2715,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_WAIT_OPERATION_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_SET_OPERATION - KCPU Queue executes a Set Operation on Cross Queue Sync Object
@@ -3303,7 +2723,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_SET_OPERATION(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3318,14 +2737,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_CQS_SET_OPERATION(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_MAP_IMPORT_START - KCPU Queue starts a Map Import
@@ -3333,7 +2744,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_MAP_IMPORT_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3346,13 +2756,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_MAP_IMPORT_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_MAP_IMPORT_END - KCPU Queue ends a Map Import
@@ -3361,7 +2764,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_MAP_IMPORT_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3376,14 +2778,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_MAP_IMPORT_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_START - KCPU Queue starts an Unmap Import
@@ -3391,7 +2785,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3404,13 +2797,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_END - KCPU Queue ends an Unmap Import
@@ -3419,7 +2805,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3434,14 +2819,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_FORCE_START - KCPU Queue starts an Unmap Import ignoring reference count
@@ -3449,7 +2826,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_FORCE_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3462,13 +2838,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_FORCE_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_FORCE_END - KCPU Queue ends an Unmap Import ignoring reference count
@@ -3477,7 +2846,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_FORCE_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3492,14 +2860,6 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_UNMAP_IMPORT_FORCE_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_JIT_ALLOC_START - KCPU Queue starts an array of JIT Allocs
@@ -3507,7 +2867,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_JIT_ALLOC_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3520,13 +2879,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_JIT_ALLOC_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_EXECUTE_JIT_ALLOC_END - Begin array of KCPU Queue ends an array of JIT Allocs
@@ -3534,7 +2886,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_EXECUTE_JIT_ALLOC_END(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3547,13 +2898,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_EXECUTE_JIT_ALLOC_END(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_EXECUTE_JIT_ALLOC_END - Array item of KCPU Queue ends an array of JIT Allocs
@@ -3564,7 +2908,6 @@ struct kbase_tlstream;
  * @jit_alloc_gpu_alloc_addr: The JIT allocated GPU virtual address
  * @jit_alloc_mmu_flags: The MMU flags for the JIT allocation
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_EXECUTE_JIT_ALLOC_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3583,16 +2926,6 @@ struct kbase_tlstream;
 				jit_alloc_mmu_flags	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_EXECUTE_JIT_ALLOC_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error,	\
-	jit_alloc_gpu_alloc_addr,	\
-	jit_alloc_mmu_flags	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_EXECUTE_JIT_ALLOC_END - End array of KCPU Queue ends an array of JIT Allocs
@@ -3600,7 +2933,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_EXECUTE_JIT_ALLOC_END(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3613,13 +2945,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_EXECUTE_JIT_ALLOC_END(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_JIT_FREE_START - KCPU Queue starts an array of JIT Frees
@@ -3627,7 +2952,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_JIT_FREE_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3640,13 +2964,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_JIT_FREE_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_EXECUTE_JIT_FREE_END - Begin array of KCPU Queue ends an array of JIT Frees
@@ -3654,7 +2971,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_EXECUTE_JIT_FREE_END(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3667,13 +2983,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_BEGIN_KCPUQUEUE_EXECUTE_JIT_FREE_END(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_EXECUTE_JIT_FREE_END - Array item of KCPU Queue ends an array of JIT Frees
@@ -3683,7 +2992,6 @@ struct kbase_tlstream;
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  * @jit_free_pages_used: The actual number of pages used by the JIT allocation
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_EXECUTE_JIT_FREE_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3700,15 +3008,6 @@ struct kbase_tlstream;
 				jit_free_pages_used	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_ITEM_KCPUQUEUE_EXECUTE_JIT_FREE_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error,	\
-	jit_free_pages_used	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_EXECUTE_JIT_FREE_END - End array of KCPU Queue ends an array of JIT Frees
@@ -3716,7 +3015,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_EXECUTE_JIT_FREE_END(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3729,13 +3027,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_ARRAY_END_KCPUQUEUE_EXECUTE_JIT_FREE_END(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_ERROR_BARRIER - KCPU Queue executes an Error Barrier
@@ -3743,7 +3034,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_ERROR_BARRIER(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3756,13 +3046,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_ERROR_BARRIER(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_GROUP_SUSPEND_START - KCPU Queue starts a group suspend
@@ -3770,7 +3053,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @kcpu_queue: KCPU queue
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_GROUP_SUSPEND_START(	\
 	kbdev,	\
 	kcpu_queue	\
@@ -3783,13 +3065,6 @@ struct kbase_tlstream;
 				kcpu_queue	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_GROUP_SUSPEND_START(	\
-	kbdev,	\
-	kcpu_queue	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_GROUP_SUSPEND_END - KCPU Queue ends a group suspend
@@ -3798,7 +3073,6 @@ struct kbase_tlstream;
  * @kcpu_queue: KCPU queue
  * @execute_error: Non-zero error code if KCPU Queue item completed with error, else zero
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_GROUP_SUSPEND_END(	\
 	kbdev,	\
 	kcpu_queue,	\
@@ -3813,149 +3087,564 @@ struct kbase_tlstream;
 				execute_error	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_KCPUQUEUE_EXECUTE_GROUP_SUSPEND_END(	\
-	kbdev,	\
-	kcpu_queue,	\
-	execute_error	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
- * KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_RELOADING - CSF FW is being reloaded
+ * KBASE_TLSTREAM_TL_KBASE_DEVICE_L2_CORE_STATE - KBase device updates L2 Core state
  *
  * @kbdev: Kbase device
- * @csffw_cycle: Cycle number of a CSFFW event
+ * @kbase_device_id: The ID of the physical hardware
+ * @new_state: New state
  */
-#if MALI_USE_CSF
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_RELOADING(	\
+#define KBASE_TLSTREAM_TL_KBASE_DEVICE_L2_CORE_STATE(	\
 	kbdev,	\
-	csffw_cycle	\
+	kbase_device_id,	\
+	new_state	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_CSFFW_TRACEPOINTS)	\
-			__kbase_tlstream_tl_kbase_csffw_fw_reloading(	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tl_kbase_device_l2_core_state(	\
 				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				csffw_cycle	\
+				kbase_device_id,	\
+				new_state	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_RELOADING(	\
-	kbdev,	\
-	csffw_cycle	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
- * KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_ENABLING - CSF FW is being enabled
+ * KBASE_TLSTREAM_TL_KBASE_DEVICE_MCU_STATE - KBase device updates MCU state
  *
  * @kbdev: Kbase device
- * @csffw_cycle: Cycle number of a CSFFW event
+ * @kbase_device_id: The ID of the physical hardware
+ * @new_state: New state
  */
-#if MALI_USE_CSF
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_ENABLING(	\
+#define KBASE_TLSTREAM_TL_KBASE_DEVICE_MCU_STATE(	\
 	kbdev,	\
-	csffw_cycle	\
+	kbase_device_id,	\
+	new_state	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_CSFFW_TRACEPOINTS)	\
-			__kbase_tlstream_tl_kbase_csffw_fw_enabling(	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tl_kbase_device_mcu_state(	\
 				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				csffw_cycle	\
+				kbase_device_id,	\
+				new_state	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_ENABLING(	\
-	kbdev,	\
-	csffw_cycle	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
- * KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_SLEEP - CSF FW sleep is requested
+ * KBASE_TLSTREAM_TL_KBASE_DEVICE_SHADER_CORE_STATE - KBase device updates Shader Core state
  *
  * @kbdev: Kbase device
- * @csffw_cycle: Cycle number of a CSFFW event
+ * @kbase_device_id: The ID of the physical hardware
+ * @new_state: New state
  */
-#if MALI_USE_CSF
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_SLEEP(	\
+#define KBASE_TLSTREAM_TL_KBASE_DEVICE_SHADER_CORE_STATE(	\
 	kbdev,	\
-	csffw_cycle	\
+	kbase_device_id,	\
+	new_state	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_CSFFW_TRACEPOINTS)	\
-			__kbase_tlstream_tl_kbase_csffw_fw_request_sleep(	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tl_kbase_device_shader_core_state(	\
 				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				csffw_cycle	\
+				kbase_device_id,	\
+				new_state	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_SLEEP(	\
-	kbdev,	\
-	csffw_cycle	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
- * KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_WAKEUP - CSF FW wake up is requested
+ * KBASE_TLSTREAM_JIT_ALLOC - KBase JIT allocation
  *
  * @kbdev: Kbase device
- * @csffw_cycle: Cycle number of a CSFFW event
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @virtual_address: Virtual address of JIT allocated region
+ * @va_pages: Number of pages in the allocated virtual address region
+ * @commit_pages: Number of committed pages in the allocated virtual address region
  */
-#if MALI_USE_CSF
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_WAKEUP(	\
+#define KBASE_TLSTREAM_JIT_ALLOC(	\
 	kbdev,	\
-	csffw_cycle	\
+	kernel_ctx_id,	\
+	virtual_address,	\
+	va_pages,	\
+	commit_pages	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_CSFFW_TRACEPOINTS)	\
-			__kbase_tlstream_tl_kbase_csffw_fw_request_wakeup(	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_jit_alloc(	\
 				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				csffw_cycle	\
+				kernel_ctx_id,	\
+				virtual_address,	\
+				va_pages,	\
+				commit_pages	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_WAKEUP(	\
-	kbdev,	\
-	csffw_cycle	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
- * KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_HALT - CSF FW halt is requested
+ * KBASE_TLSTREAM_JIT_GROW_ON_FAULT - KBase JIT growing on fault
  *
  * @kbdev: Kbase device
- * @csffw_cycle: Cycle number of a CSFFW event
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @start_va: Starting virtual address of the region
+ * @fault_va: Faulting virtual address in the region
+ * @new_pages: New page count
  */
-#if MALI_USE_CSF
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_HALT(	\
+#define KBASE_TLSTREAM_JIT_GROW_ON_FAULT(	\
 	kbdev,	\
-	csffw_cycle	\
+	kernel_ctx_id,	\
+	start_va,	\
+	fault_va,	\
+	new_pages	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_CSFFW_TRACEPOINTS)	\
-			__kbase_tlstream_tl_kbase_csffw_fw_request_halt(	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_jit_grow_on_fault(	\
 				__TL_DISPATCH_STREAM(kbdev, obj),	\
-				csffw_cycle	\
+				kernel_ctx_id,	\
+				start_va,	\
+				fault_va,	\
+				new_pages	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_REQUEST_HALT(	\
+
+/**
+ * KBASE_TLSTREAM_JIT_FREE - KBase JIT free
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @virtual_address: Virtual address of the freed JIT allocation
+ * @va_pages: Number of pages in the allocated virtual address regions
+ * @commit_pages: Number of committed pages in the allocated virtual address region
+ */
+#define KBASE_TLSTREAM_JIT_FREE(	\
 	kbdev,	\
-	csffw_cycle	\
+	kernel_ctx_id,	\
+	virtual_address,	\
+	va_pages,	\
+	commit_pages	\
 	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_jit_free(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				virtual_address,	\
+				va_pages,	\
+				commit_pages	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_TILER_HEAP_INIT - KBase initialization of a Tiler Heap
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @heap: Tiler Heap
+ * @heap_id: Unique ID used to represent a Tiler Heap
+ * @chunk_size: Size in bytes of a Tiler Heap chunk
+ */
+#define KBASE_TLSTREAM_TILER_HEAP_INIT(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	heap,	\
+	heap_id,	\
+	chunk_size	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tiler_heap_init(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				heap,	\
+				heap_id,	\
+				chunk_size	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_TILER_HEAP_TERM - KBase initialization of a Tiler Heap
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @heap: Tiler Heap
+ */
+#define KBASE_TLSTREAM_TILER_HEAP_TERM(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	heap	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tiler_heap_term(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				heap	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_TILER_HEAP_CHUNK_ALLOC - KBase Tiler Heap chunk allocation
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @heap: Tiler Heap
+ * @chunk: Allocated Tiler Heap chunk
+ */
+#define KBASE_TLSTREAM_TILER_HEAP_CHUNK_ALLOC(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	heap,	\
+	chunk	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tiler_heap_chunk_alloc(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				heap,	\
+				chunk	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_TILER_HEAP_CHUNK_FREE - KBase Tiler Heap chunk free
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @heap: Tiler Heap
+ * @chunk: Freed Tiler Heap chunk
+ */
+#define KBASE_TLSTREAM_TILER_HEAP_CHUNK_FREE(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	heap,	\
+	chunk	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tiler_heap_chunk_free(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				heap,	\
+				chunk	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_TILER_HEAP_CONTEXT_ALLOC - KBase Tiler Heap context allocation
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @heap: Tiler Heap
+ * @heap_ctx: Tiler Heap context
+ * @heap_ctx_page_count: Size in pages of Tiler Heap context
+ */
+#define KBASE_TLSTREAM_TILER_HEAP_CONTEXT_ALLOC(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	heap,	\
+	heap_ctx,	\
+	heap_ctx_page_count	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tiler_heap_context_alloc(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				heap,	\
+				heap_ctx,	\
+				heap_ctx_page_count	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_TILER_HEAP_CONTEXT_FREE - KBase Tiler Heap context free
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @heap: Tiler Heap
+ */
+#define KBASE_TLSTREAM_TILER_HEAP_CONTEXT_FREE(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	heap	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_tiler_heap_context_free(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				heap	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_PHY_PAGES_ALLOC - Increase total number of physical pages allocated.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @pages: The number pages allocated.
+ * @new_total_pages: New total number of pages allocated.
+ */
+#define KBASE_TLSTREAM_PHY_PAGES_ALLOC(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	pages,	\
+	new_total_pages	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_phy_pages_alloc(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				pages,	\
+				new_total_pages	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_PHY_PAGES_FREE - Decrease total number of physical pages allocated.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @pages: The number of pages freed.
+ * @new_total_pages: New total number of pages freed.
+ */
+#define KBASE_TLSTREAM_PHY_PAGES_FREE(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	pages,	\
+	new_total_pages	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_phy_pages_free(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				pages,	\
+				new_total_pages	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_REGION_ALLOC - Memory region allocated, backed by physical pages.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @va: The VA of the memory region.
+ * @size: The size of the allocated region.
+ * @initial_commit: The number of physical pages to allocate up front.
+ * @extension: The number of extra pages to allocate on GPU fault to grow the region.
+ * @flags: The memory allocation flags.
+ */
+#define KBASE_TLSTREAM_REGION_ALLOC(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	va,	\
+	size,	\
+	initial_commit,	\
+	extension,	\
+	flags	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_region_alloc(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				va,	\
+				size,	\
+				initial_commit,	\
+				extension,	\
+				flags	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_REGION_FREE - Destroy memory region.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @va: The VA of the memory region.
+ * @size: The size of the memory region.
+ * @committed_pages: Number of physical pages backing the memory region.
+ */
+#define KBASE_TLSTREAM_REGION_FREE(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	va,	\
+	size,	\
+	committed_pages	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_region_free(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				va,	\
+				size,	\
+				committed_pages	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_REGION_COMMIT - Extend region explicitly.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @va: The VA of the memory region.
+ * @size: The size of the memory region.
+ * @old_pages: The number of physical pages the region was previously backed with.
+ * @new_pages: Number of physical pages to back the region with.
+ */
+#define KBASE_TLSTREAM_REGION_COMMIT(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	va,	\
+	size,	\
+	old_pages,	\
+	new_pages	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_region_commit(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				va,	\
+				size,	\
+				old_pages,	\
+				new_pages	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_REGION_GROW_ON_FAULT - Extend region on fault.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @start_va: The start VA of the memory region.
+ * @fault_va: The faulting VA of the memory region.
+ * @size: The size of the memory region.
+ * @old_pages: Number of physical pages previously backing the region.
+ * @new_pages: New total number of physical pages backing the region.
+ */
+#define KBASE_TLSTREAM_REGION_GROW_ON_FAULT(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	start_va,	\
+	fault_va,	\
+	size,	\
+	old_pages,	\
+	new_pages	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_region_grow_on_fault(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				start_va,	\
+				fault_va,	\
+				size,	\
+				old_pages,	\
+				new_pages	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_REGION_SHRINK - Reduce region.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @va: The VA of the memory region.
+ * @size: New size of the memory region.
+ * @old_pages: The number of physical pages previously backing the region.
+ * @new_pages: New number of physical pages backing the region.
+ */
+#define KBASE_TLSTREAM_REGION_SHRINK(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	va,	\
+	size,	\
+	old_pages,	\
+	new_pages	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_region_shrink(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				va,	\
+				size,	\
+				old_pages,	\
+				new_pages	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_REGION_EVICTABLE_MAKE - Region is evictable.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @va: The VA of the memory region.
+ * @size: The size of the memory region.
+ */
+#define KBASE_TLSTREAM_REGION_EVICTABLE_MAKE(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	va,	\
+	size	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_region_evictable_make(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				va,	\
+				size	\
+				);	\
+	} while (0)
+
+/**
+ * KBASE_TLSTREAM_REGION_EVICTABLE_UNMAKE - Region stops being evictable.
+ *
+ * @kbdev: Kbase device
+ * @kernel_ctx_id: Unique ID for the KBase Context
+ * @va: The VA of the memory region.
+ * @size: The size of the memory region.
+ */
+#define KBASE_TLSTREAM_REGION_EVICTABLE_UNMAKE(	\
+	kbdev,	\
+	kernel_ctx_id,	\
+	va,	\
+	size	\
+	)	\
+	do {	\
+		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
+		if (enabled & BASE_TLSTREAM_ENABLE_CSF_TRACEPOINTS)	\
+			__kbase_tlstream_region_evictable_unmake(	\
+				__TL_DISPATCH_STREAM(kbdev, obj),	\
+				kernel_ctx_id,	\
+				va,	\
+				size	\
+				);	\
+	} while (0)
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_DISABLING - CSF FW is being disabled
@@ -3963,7 +3652,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @csffw_cycle: Cycle number of a CSFFW event
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_DISABLING(	\
 	kbdev,	\
 	csffw_cycle	\
@@ -3976,13 +3664,6 @@ struct kbase_tlstream;
 				csffw_cycle	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_DISABLING(	\
-	kbdev,	\
-	csffw_cycle	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_OFF - CSF FW is off
@@ -3990,7 +3671,6 @@ struct kbase_tlstream;
  * @kbdev: Kbase device
  * @csffw_cycle: Cycle number of a CSFFW event
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_OFF(	\
 	kbdev,	\
 	csffw_cycle	\
@@ -4003,13 +3683,6 @@ struct kbase_tlstream;
 				csffw_cycle	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_FW_OFF(	\
-	kbdev,	\
-	csffw_cycle	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_TL_KBASE_CSFFW_TLSTREAM_OVERFLOW - An overflow has happened with the CSFFW Timeline stream
@@ -4018,7 +3691,6 @@ struct kbase_tlstream;
  * @csffw_timestamp: Timestamp of a CSFFW event
  * @csffw_cycle: Cycle number of a CSFFW event
  */
-#if MALI_USE_CSF
 #define KBASE_TLSTREAM_TL_KBASE_CSFFW_TLSTREAM_OVERFLOW(	\
 	kbdev,	\
 	csffw_timestamp,	\
@@ -4033,14 +3705,6 @@ struct kbase_tlstream;
 				csffw_cycle	\
 				);	\
 	} while (0)
-#else
-#define KBASE_TLSTREAM_TL_KBASE_CSFFW_TLSTREAM_OVERFLOW(	\
-	kbdev,	\
-	csffw_timestamp,	\
-	csffw_cycle	\
-	)	\
-	do { } while (0)
-#endif /* MALI_USE_CSF */
 
 /**
  * KBASE_TLSTREAM_AUX_PM_STATE - PM state
@@ -4177,6 +3841,7 @@ struct kbase_tlstream;
  * @chunk_count: The number of chunks currently allocated in the tiler heap
  * @target_in_flight: Number of render-passes that the driver should attempt to keep in flight for which allocation of new chunks is allowed
  * @nr_in_flight: Number of render-passes that are in flight
+ * @buf_desc_va: VA of the tiler heap buffer descriptor
  */
 #define KBASE_TLSTREAM_AUX_TILER_HEAP_STATS(	\
 	kbdev,	\
@@ -4188,7 +3853,8 @@ struct kbase_tlstream;
 	chunk_size,	\
 	chunk_count,	\
 	target_in_flight,	\
-	nr_in_flight	\
+	nr_in_flight,	\
+	buf_desc_va	\
 	)	\
 	do {	\
 		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
@@ -4203,7 +3869,8 @@ struct kbase_tlstream;
 				chunk_size,	\
 				chunk_count,	\
 				target_in_flight,	\
-				nr_in_flight	\
+				nr_in_flight,	\
+				buf_desc_va	\
 				);	\
 	} while (0)
 
@@ -4304,43 +3971,6 @@ struct kbase_tlstream;
 				);	\
 	} while (0)
 
-/**
- * KBASE_TLSTREAM_AUX_PROTECTED_LEAVE_START - leave protected mode start
- *
- * @kbdev: Kbase device
- * @gpu: Name of the GPU object
- */
-#define KBASE_TLSTREAM_AUX_PROTECTED_LEAVE_START(	\
-	kbdev,	\
-	gpu	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_LATENCY_TRACEPOINTS)	\
-			__kbase_tlstream_aux_protected_leave_start(	\
-				__TL_DISPATCH_STREAM(kbdev, aux),	\
-				gpu	\
-				);	\
-	} while (0)
-
-/**
- * KBASE_TLSTREAM_AUX_PROTECTED_LEAVE_END - leave protected mode end
- *
- * @kbdev: Kbase device
- * @gpu: Name of the GPU object
- */
-#define KBASE_TLSTREAM_AUX_PROTECTED_LEAVE_END(	\
-	kbdev,	\
-	gpu	\
-	)	\
-	do {	\
-		u32 enabled = (u32)atomic_read(&kbdev->timeline_flags);	\
-		if (enabled & BASE_TLSTREAM_ENABLE_LATENCY_TRACEPOINTS)	\
-			__kbase_tlstream_aux_protected_leave_end(	\
-				__TL_DISPATCH_STREAM(kbdev, aux),	\
-				gpu	\
-				);	\
-	} while (0)
 
 /* Gator tracepoints are hooked into TLSTREAM interface.
  * When the following tracepoints are called, corresponding

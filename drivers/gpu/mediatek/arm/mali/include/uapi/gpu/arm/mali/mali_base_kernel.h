@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  *
- * (C) COPYRIGHT 2010-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2010-2026 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -32,6 +32,7 @@
 #include "mali_base_mem_priv.h"
 #include "gpu/mali_kbase_gpu_id.h"
 #include "gpu/mali_kbase_gpu_coherency.h"
+#include "csf/mali_base_csf_kernel.h"
 
 #ifdef __KERNEL__
 #include <linux/mm.h>
@@ -49,6 +50,10 @@
 
 #define LOCAL_PAGE_LSB ((1ul << LOCAL_PAGE_SHIFT) - 1)
 
+#endif
+
+#if defined(__cplusplus)
+extern "C" {
 #endif
 
 /* Physical memory group ID for normal usage.
@@ -151,42 +156,41 @@ struct base_mem_import_user_buffer {
 #define KBASE_MEM_ALLOC_MAX_SIZE ((8ull << 30) >> PAGE_SHIFT) /* 8 GB */
 
 /*
- * struct base_fence - Cross-device synchronisation fence.
+ * struct kbase_fence - Cross-device synchronisation fence.
  *
  * A fence is used to signal when the GPU has finished accessing a resource that
  * may be shared with other devices, and also to delay work done asynchronously
  * by the GPU until other devices have finished accessing a shared resource.
  */
-struct base_fence {
-	struct {
-		int fd;
-		int stream_fd;
-	} basep;
+struct kbase_fence {
+	int fd;
+	int stream_fd;
 };
 
 /**
  * struct base_mem_aliasing_info - Memory aliasing info
  *
- * @handle: Handle to alias, can be BASE_MEM_WRITE_ALLOC_PAGES_HANDLE
- * @offset: Offset within the handle to start aliasing from, in pages.
- *          Not used with BASE_MEM_WRITE_ALLOC_PAGES_HANDLE.
- * @length: Length to alias, in pages. For BASE_MEM_WRITE_ALLOC_PAGES_HANDLE
+ * @gpu_va: GPU VA of an allocation to be aliased, can be a special value
+ *          BASEP_MEM_WRITE_ALLOC_PAGES_HANDLE
+ * @offset: Offset within the allocation to start aliasing from, in pages.
+ *          Not used with BASEP_MEM_WRITE_ALLOC_PAGES_HANDLE.
+ * @length: Length to alias, in pages. For BASEP_MEM_WRITE_ALLOC_PAGES_HANDLE
  *          specifies the number of times the special page is needed.
  *
- * Describes a memory handle to be aliased.
- * A subset of the handle can be chosen for aliasing, given an offset and a
+ * Describes a GPU memory allocation to be aliased.
+ * A subset of the allocation can be chosen for aliasing, given an offset and a
  * length.
- * A special handle BASE_MEM_WRITE_ALLOC_PAGES_HANDLE is used to represent a
+ * A special value BASEP_MEM_WRITE_ALLOC_PAGES_HANDLE is used to represent a
  * region where a special page is mapped with a write-alloc cache setup,
  * typically used when the write result of the GPU isn't needed, but the GPU
  * must write anyway.
  *
  * Offset and length are specified in pages.
- * Offset must be within the size of the handle.
- * Offset+length must not overrun the size of the handle.
+ * Offset must be within the size of the allocation.
+ * Offset+length must not overrun the size of the allocation.
  */
 struct base_mem_aliasing_info {
-	struct base_mem_handle handle;
+	__u64 gpu_va;
 	__u64 offset;
 	__u64 length;
 };
@@ -417,7 +421,8 @@ struct mali_base_gpu_tiler_props {
  * @max_thread_group_split: Max. allowed value [1..15] of the Thread Group Split
  *                          field.
  * @impl_tech:              0 = Not specified, 1 = Silicon, 2 = FPGA,
- *                          3 = SW Model/Emulation
+ *                          3 = SW Model/Emulation,
+ *                          U8_MAX (255) = NO_MALI, not in spec
  * @padding:                padding to align to 8-byte
  * @tls_alloc:              Number of threads per core that TLS must be
  *                          allocated for
@@ -425,6 +430,14 @@ struct mali_base_gpu_tiler_props {
 struct mali_base_gpu_thread_props {
 	__u32 max_threads;
 	__u32 max_workgroup_size;
+	/**
+	 * @num_active_granularity: Granularity of number of active threads
+	 */
+	__u32 num_active_granularity;
+	/**
+	 * @unused: Extra space for address alignment.
+	 */
+	__u32 unused;
 	__u32 max_barrier_size;
 	__u32 max_registers;
 	__u8 max_task_queue;
@@ -486,12 +499,6 @@ struct mali_base_gpu_coherent_group_info {
 	struct mali_base_gpu_coherent_group group[BASE_MAX_COHERENT_GROUPS];
 };
 
-#if MALI_USE_CSF
-#include "csf/mali_base_csf_kernel.h"
-#else
-#include "jm/mali_base_jm_kernel.h"
-#endif
-
 /**
  * struct gpu_raw_gpu_props - A complete description of the GPU's Hardware
  *                            Configuration Discovery registers.
@@ -517,6 +524,8 @@ struct mali_base_gpu_coherent_group_info {
  *                  available modes as exposed in the coherency_features register
  * @thread_tls_alloc: Number of threads per core that TLS must be allocated for
  * @gpu_features: GPU features
+ * @neural_present: Neural accelerator present bitmap
+ * @base_present: Shader core base present bitmap
  *
  * The information is presented inefficiently for access. For frequent access,
  * the values should be better expressed in an unpacked form in the
@@ -539,16 +548,12 @@ struct gpu_raw_gpu_props {
 	__u32 core_features;
 	__u32 mem_features;
 	__u32 mmu_features;
-
 	__u32 as_present;
-
 	__u32 js_present;
 	__u32 js_features[GPU_MAX_JOB_SLOTS];
 	__u32 tiler_features;
 	__u32 texture_features[BASE_GPU_NUM_TEXTURE_FEATURES_REGISTERS];
-
 	__u32 gpu_id;
-
 	__u32 thread_max_threads;
 	__u32 thread_max_workgroup_size;
 	__u32 thread_max_barrier_size;
@@ -562,6 +567,8 @@ struct gpu_raw_gpu_props {
 
 	__u32 thread_tls_alloc;
 	__u64 gpu_features;
+	__u64 neural_present;
+	__u64 base_present;
 };
 
 /**
@@ -631,5 +638,9 @@ struct base_gpu_props {
  * layers, since each cube map in the array will have 6 faces.
  */
 #define BASE_MEM_ALIAS_MAX_ENTS ((size_t)24576)
+
+#if defined(__cplusplus)
+}
+#endif
 
 #endif /* _UAPI_BASE_KERNEL_H_ */

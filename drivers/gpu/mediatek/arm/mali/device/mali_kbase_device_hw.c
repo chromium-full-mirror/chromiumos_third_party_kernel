@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note
 /*
  *
- * (C) COPYRIGHT 2014-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2014-2025 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -27,23 +27,14 @@
 #include <mali_kbase_reset_gpu.h>
 #include <mmu/mali_kbase_mmu.h>
 
-/**
- * busy_wait_cache_operation - Wait for a pending cache flush to complete
- *
- * @kbdev:   Pointer of kbase device.
- * @irq_bit: IRQ bit cache flush operation to wait on.
- *
- * It will reset GPU if the wait fails.
- *
- * Return: 0 on success, error code otherwise.
- */
-static int busy_wait_cache_operation(struct kbase_device *kbdev, u32 irq_bit)
+static int kbase_gpu_busy_wait_cache_operation(struct kbase_device *kbdev, u32 irq_bit)
 {
 	const ktime_t wait_loop_start = ktime_get_raw();
 	const u32 wait_time_ms = kbase_get_timeout_ms(kbdev, MMU_AS_INACTIVE_WAIT_TIMEOUT);
 	bool completed = false;
 	s64 diff;
 	u32 irq_bits_to_check = irq_bit;
+	const bool has_host_pwr_iface = kbdev->pm.backend.has_host_pwr_iface;
 
 	/* hwaccess_lock must be held to prevent concurrent threads from
 	 * cleaning the IRQ bits, otherwise it could be possible for this thread
@@ -57,9 +48,8 @@ static int busy_wait_cache_operation(struct kbase_device *kbdev, u32 irq_bit)
 	 * been reset which implies that any cache flush operation has been
 	 * completed, too.
 	 */
-	{
+	if (!has_host_pwr_iface)
 		irq_bits_to_check |= RESET_COMPLETED;
-	}
 
 	do {
 		unsigned int i;
@@ -70,7 +60,20 @@ static int busy_wait_cache_operation(struct kbase_device *kbdev, u32 irq_bit)
 				completed = true;
 				break;
 			}
+			/* Check whether the GPU has been reset, which implies that any
+			 * cache flush operation has been completed.
+			 */
+			if (has_host_pwr_iface) {
+				if (kbase_reg_read32(kbdev, HOST_POWER_ENUM(PWR_IRQ_RAWSTAT)) &
+				    PWR_IRQ_RESET_COMPLETED) {
+					completed = true;
+					break;
+				}
+			}
 		}
+
+		if (kbase_io_is_aw_removed(kbdev))
+			return -ENODEV;
 
 		diff = ktime_to_ms(ktime_sub(ktime_get_raw(), wait_loop_start));
 	} while ((diff < wait_time_ms) && !completed);
@@ -94,8 +97,8 @@ static int busy_wait_cache_operation(struct kbase_device *kbdev, u32 irq_bit)
 			"Stuck waiting on %s bit, might be due to unstable GPU clk/pwr or possible faulty FPGA connector\n",
 			irq_flag_name);
 
-		if (kbase_prepare_to_reset_gpu_locked(kbdev, RESET_FLAGS_NONE))
-			kbase_reset_gpu_locked(kbdev);
+		if (kbase_prepare_to_reset_gpu(kbdev, RESET_FLAGS_NONE))
+			kbase_reset_gpu(kbdev);
 
 		return -EBUSY;
 	}
@@ -106,8 +109,6 @@ static int busy_wait_cache_operation(struct kbase_device *kbdev, u32 irq_bit)
 	return 0;
 }
 
-#if MALI_USE_CSF
-
 int kbase_gpu_cache_flush_pa_range_and_busy_wait(struct kbase_device *kbdev, phys_addr_t phys,
 						 size_t nr_bytes, u32 flush_op)
 {
@@ -115,6 +116,7 @@ int kbase_gpu_cache_flush_pa_range_and_busy_wait(struct kbase_device *kbdev, phy
 	int ret = 0;
 
 	lockdep_assert_held(&kbdev->hwaccess_lock);
+
 
 	/* 1. Clear the interrupt FLUSH_PA_RANGE_COMPLETED bit. */
 	kbase_reg_write32(kbdev, GPU_CONTROL_ENUM(GPU_IRQ_CLEAR), FLUSH_PA_RANGE_COMPLETED);
@@ -128,11 +130,10 @@ int kbase_gpu_cache_flush_pa_range_and_busy_wait(struct kbase_device *kbdev, phy
 	kbase_reg_write32(kbdev, GPU_CONTROL_ENUM(GPU_COMMAND), flush_op);
 
 	/* 3. Busy-wait irq status to be enabled. */
-	ret = busy_wait_cache_operation(kbdev, (u32)FLUSH_PA_RANGE_COMPLETED);
+	ret = kbase_gpu_busy_wait_cache_operation(kbdev, (u32)FLUSH_PA_RANGE_COMPLETED);
 
 	return ret;
 }
-#endif /* MALI_USE_CSF */
 
 int kbase_gpu_cache_flush_and_busy_wait(struct kbase_device *kbdev, u32 flush_op)
 {
@@ -143,6 +144,7 @@ int kbase_gpu_cache_flush_and_busy_wait(struct kbase_device *kbdev, u32 flush_op
 	 * kbase_gpu_start_cache_clean() / kbase_clean_caches_done()
 	 */
 	lockdep_assert_held(&kbdev->hwaccess_lock);
+
 
 	/* 1. Check if kbdev->cache_clean_in_progress is set.
 	 *    If it is set, it means there are threads waiting for
@@ -161,7 +163,7 @@ int kbase_gpu_cache_flush_and_busy_wait(struct kbase_device *kbdev, u32 flush_op
 				  irq_mask & ~CLEAN_CACHES_COMPLETED);
 
 		/* busy wait irq status to be enabled */
-		ret = busy_wait_cache_operation(kbdev, CLEAN_CACHES_COMPLETED);
+		ret = kbase_gpu_busy_wait_cache_operation(kbdev, CLEAN_CACHES_COMPLETED);
 		if (ret)
 			return ret;
 
@@ -180,7 +182,7 @@ int kbase_gpu_cache_flush_and_busy_wait(struct kbase_device *kbdev, u32 flush_op
 	kbase_reg_write32(kbdev, GPU_CONTROL_ENUM(GPU_COMMAND), flush_op);
 
 	/* 3. Busy-wait irq status to be enabled. */
-	ret = busy_wait_cache_operation(kbdev, CLEAN_CACHES_COMPLETED);
+	ret = kbase_gpu_busy_wait_cache_operation(kbdev, CLEAN_CACHES_COMPLETED);
 	if (ret)
 		return ret;
 
@@ -196,6 +198,7 @@ void kbase_gpu_start_cache_clean_nolock(struct kbase_device *kbdev, u32 flush_op
 	u32 irq_mask;
 
 	lockdep_assert_held(&kbdev->hwaccess_lock);
+
 
 	if (kbdev->cache_clean_in_progress) {
 		/* If this is called while another clean is in progress, we
@@ -305,8 +308,8 @@ int kbase_gpu_wait_cache_clean_timeout(struct kbase_device *kbdev, unsigned int 
 		dev_err(kbdev->dev,
 			"Cache clean timed out. Might be caused by unstable GPU clk/pwr or faulty system");
 
-		if (kbase_prepare_to_reset_gpu_locked(kbdev, RESET_FLAGS_HWC_UNRECOVERABLE_ERROR))
-			kbase_reset_gpu_locked(kbdev);
+		if (kbase_prepare_to_reset_gpu(kbdev, RESET_FLAGS_HWC_UNRECOVERABLE_ERROR))
+			kbase_reset_gpu(kbdev);
 
 		result = -ETIMEDOUT;
 	}

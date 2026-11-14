@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 /*
  *
- * (C) COPYRIGHT 2019-2024 ARM Limited. All rights reserved.
+ * (C) COPYRIGHT 2019-2025 ARM Limited. All rights reserved.
  *
  * This program is free software and is provided to you under the terms of the
  * GNU General Public License version 2 as published by the Free Software
@@ -223,6 +223,8 @@ void kbase_csf_scheduler_early_term(struct kbase_device *kbdev);
  *                             queue groups.
  *
  * @kbdev: Instance of a GPU platform device that implements a CSF interface.
+ * @skip_suspension: Flag to indicate that suspension of CSGs need to be skipped.
+ *                   Passed as true for the GPU lost event.
  *
  * This function will first iterate through all the active/scheduled GPU
  * command queue groups and suspend them (to avoid losing work for groups
@@ -238,7 +240,7 @@ void kbase_csf_scheduler_early_term(struct kbase_device *kbdev);
  * Should be called either after initiating the GPU reset or when MCU reset is
  * expected to follow such as GPU_LOST case.
  */
-void kbase_csf_scheduler_reset(struct kbase_device *kbdev);
+void kbase_csf_scheduler_reset(struct kbase_device *kbdev, bool skip_suspension);
 
 /**
  * kbase_csf_scheduler_enable_tick_timer - Enable the scheduler tick timer.
@@ -375,12 +377,9 @@ static inline bool kbase_csf_scheduler_protected_mode_in_use(struct kbase_device
 /**
  * kbase_csf_scheduler_pm_active - Perform scheduler power active operation
  *
- * Note: This function will increase the scheduler's internal pm_active_count
- * value, ensuring that both GPU and MCU are powered for access. The MCU may
- * not have actually become active when this function returns, so need to
- * call kbase_csf_scheduler_wait_mcu_active() for that.
- *
- * This function should not be called with global scheduler lock held.
+ * Note: This function requests the GPU device PM active_count be incremented to bring both the
+ * GPU and MCU into a stable, powered-on state for access. The caller is expected to have called
+ * kbase_csf_scheduler_wait_mcu_active() first, to ensure a state, runnable state is reached.
  *
  * @kbdev: Instance of a GPU platform device that implements a CSF interface.
  */
@@ -389,9 +388,11 @@ void kbase_csf_scheduler_pm_active(struct kbase_device *kbdev);
 /**
  * kbase_csf_scheduler_pm_idle - Perform the scheduler power idle operation
  *
- * Note: This function will decrease the scheduler's internal pm_active_count
- * value. On reaching 0, the MCU and GPU could be powered off. This function
- * should not be called with global scheduler lock held.
+ * Note: This function indicates the GPU device PM active_count should be decremented, possibly
+ * resulting in a lower-power operational mode (ie, sleep, suspend).
+ *
+ * The function acquires the scheduler lock, and thus it must not already be taken before calling
+ * it.
  *
  * @kbdev: Instance of a GPU platform device that implements a CSF interface.
  */
@@ -451,6 +452,7 @@ void kbase_csf_scheduler_pm_resume(struct kbase_device *kbdev);
  * kbase_csf_scheduler_pm_suspend_no_lock - Idle the scheduler on system suspend
  *
  * @kbdev: Instance of a GPU platform device that implements a CSF interface.
+ * @use_gls: Whether to use global level suspend or not
  *
  * This function will make the scheduler suspend all the running queue groups
  * and drop its power managemenet reference.
@@ -458,7 +460,7 @@ void kbase_csf_scheduler_pm_resume(struct kbase_device *kbdev);
  *
  * Return: 0 on success.
  */
-int kbase_csf_scheduler_pm_suspend_no_lock(struct kbase_device *kbdev);
+int kbase_csf_scheduler_pm_suspend_no_lock(struct kbase_device *kbdev, bool use_gls);
 
 /**
  * kbase_csf_scheduler_pm_suspend - Idle the scheduler on system suspend
@@ -513,12 +515,20 @@ void kbase_csf_scheduler_enqueue_sync_update_work(struct kbase_context *kctx);
 void kbase_csf_scheduler_enqueue_protm_event_work(struct kbase_queue_group *group);
 
 /**
- * kbase_csf_scheduler_enqueue_kcpuq_work() - Wake up kbase_csf_scheduler_kthread() to process
- *                                            pending commands for a KCPU queue.
+ * kbase_csf_scheduler_enqueue_kcpuq_work() - Wake up kbase_csf_scheduler_kcpuq_kthread() to
+ *                                            process pending commands for a KCPU queue.
  *
  * @queue: The queue to process pending commands for
  */
 void kbase_csf_scheduler_enqueue_kcpuq_work(struct kbase_kcpu_command_queue *queue);
+
+/**
+ * kbase_csf_scheduler_enqueue_power_off_work() - Wake up kbase_csf_scheduler_kthread() to process
+ *                                                a pending power off work item.
+ *
+ * @kbdev: The KBase device
+ */
+void kbase_csf_scheduler_enqueue_power_off_work(struct kbase_device *kbdev);
 
 /**
  * kbase_csf_scheduler_wait_for_kthread_pending_work - Wait until a pending work has completed in
@@ -600,7 +610,146 @@ static inline bool kbase_csf_scheduler_queue_has_trace(struct kbase_queue *queue
 	return (queue->trace_buffer_size && queue->trace_buffer_base);
 }
 
-#ifdef KBASE_PM_RUNTIME
+/**
+ * kbase_csf_scheduler_append_protm_flag() - append the given flag(s) to the control
+ *                                         data internally managed protm_event_id.
+ *
+ * @kbdev: Pointer to the device.
+ * @flag:  Flag(s) to append, restricted in accordance to CSF_SCHED_PROTM_EVENT_FLAGS_MASK.
+ */
+static inline void kbase_csf_scheduler_append_protm_flag(struct kbase_device *kbdev, u8 flag)
+{
+	struct kbase_csf_protm_mem_pages_defer_ctrl *pages_defer_ctrl =
+		&kbdev->csf.scheduler.pages_defer_ctrl;
+	int event_id = atomic_read(&pages_defer_ctrl->protm_event_id) |
+		       (flag & CSF_SCHED_PROTM_EVENT_FLAGS_MASK);
+
+	lockdep_assert_held(&kbdev->csf.scheduler.interrupt_lock);
+	atomic_set(&pages_defer_ctrl->protm_event_id, event_id);
+}
+
+/**
+ * kbase_csf_scheduler_complete_protm_event() - notify to the control data that the
+ *                                         current active p.mode session has completed.
+ *
+ * @kbdev: Pointer to the device.
+ *
+ * The function increase the protm_event's sequence number by one, and manages its wrap-over.
+ * The p.mode active flags are cleared, marking the completion of the present p.mode window.
+ * Additionally, kthread(s) waiting for the completion is waked-up and a bottom-half worker
+ * thread is enqueued for processing any deferred release of pages in pools.
+ */
+static inline void kbase_csf_scheduler_complete_protm_event(struct kbase_device *kbdev)
+{
+	struct kbase_csf_protm_mem_pages_defer_ctrl *pages_defer_ctrl =
+		&kbdev->csf.scheduler.pages_defer_ctrl;
+	int cur_seq_nr;
+
+	lockdep_assert_held(&kbdev->csf.scheduler.interrupt_lock);
+
+	cur_seq_nr = GET_PROTM_EVENT_ID_SEQ(atomic_read(&pages_defer_ctrl->protm_event_id));
+	cur_seq_nr = (cur_seq_nr == MAX_PROTM_EVENT_SEQ_NR) ? 0 : (cur_seq_nr + 1);
+
+	atomic_set(&pages_defer_ctrl->protm_event_id, cur_seq_nr << CSF_SCHED_PROTM_EVENT_NR_FLAGS);
+	if (pages_defer_ctrl->do_defer) {
+		wake_up_all(&pages_defer_ctrl->pools_term_wq);
+		queue_work(pages_defer_ctrl->mem_pools_op_workq,
+			   &pages_defer_ctrl->mem_pools_op_work);
+	}
+}
+
+/**
+ * is_csf_scheduler_protm_seq_completed() - helper to check a given protm session reflected by
+ *                                          the input sequence number is completed or not
+ *
+ * @kbdev: Pointer to the device.
+ * @seq_nr: P.mode session sequence number to check for its completion.
+ *
+ * Return: true on the given session is completed, otherwise false.
+ */
+static inline bool is_csf_scheduler_protm_seq_completed(struct kbase_device *kbdev, int seq_nr)
+{
+	struct kbase_csf_protm_mem_pages_defer_ctrl *pages_defer_ctrl =
+		&kbdev->csf.scheduler.pages_defer_ctrl;
+	int cur_seq_nr;
+	int event_id;
+
+	/* By design, seq_nr >= 0, and is always <= MAX_PROTM_EVENT_SEQ_NR */
+	WARN_ONCE(seq_nr > MAX_PROTM_EVENT_SEQ_NR || seq_nr < 0,
+		  "Unexpected 'event_seq_number > MAX_PROTM_EVENT_SEQ_NR || event_seq_number < 0'");
+
+	event_id = atomic_read(&pages_defer_ctrl->protm_event_id);
+	cur_seq_nr = GET_PROTM_EVENT_ID_SEQ(event_id);
+	/* protm event sequence number is ever increasing, but could wrap back to 0 */
+	if (cur_seq_nr < seq_nr)
+		cur_seq_nr += MAX_PROTM_EVENT_SEQ_NR + 1;
+
+	return ((cur_seq_nr > seq_nr) || !(event_id & CSF_SCHED_PROTM_EVENT_FLAGS_MASK));
+}
+
+/**
+ * kbase_csf_scheduler_get_protm_seq_num() - get protected mode sqeuence number
+ *
+ * @kbdev: Pointer to the device.
+ *
+ * Return: Protected mode sequence number
+ */
+static inline int kbase_csf_scheduler_get_protm_seq_num(struct kbase_device *kbdev)
+{
+	struct kbase_csf_protm_mem_pages_defer_ctrl *pages_defer_ctrl =
+		&kbdev->csf.scheduler.pages_defer_ctrl;
+	int event_id = atomic_read(&pages_defer_ctrl->protm_event_id);
+
+	return GET_PROTM_EVENT_ID_SEQ(event_id);
+}
+
+/**
+ * kbase_csf_scheduler_delegate_imported_buf_alloc_free() - delegate an imported buf
+ *                                                 alloc object to scheduler's pages
+ *                                                 deferral control for managing its
+ *                                                 final clean-up and free, after a
+ *                                                 pmode session completes.
+ *
+ * @alloc: Pointer to an alloc object of imported buffer, to be freed later.
+ *
+ * This function delegates the alloc object to scheduler's pages_defer_ctrl for its
+ * last stage deferred free operation. The caller is restricted to kbase's kref
+ * free handler: kbase_mem_kref_free().
+ *
+ * Return: true when delegation is required and done. Otherwise, the caller should
+ *         proceed to handle its clean-up and free the alloc object directly.
+ */
+bool kbase_csf_scheduler_delegate_imported_buf_alloc_free(struct kbase_mem_phy_alloc *alloc);
+
+/**
+ * kbase_csf_scheduler_pages_defer_ctrl_add_pool() - add a pool to scheduler's pages
+ *                                                   deferral list for managing their
+ *                                                   release from pages_defer_ctrl
+ *
+ * @pool: Pointer to the memory pool.
+ *
+ * This function adds the given pool to scheduler's pages_defer_ctrl list for handling
+ * the deferred pages. If pool already linked (i.e. added before), do nothing.
+ *
+ * Note, the caller must own the pool by locking on its mutex lock.
+ */
+void kbase_csf_scheduler_pages_defer_ctrl_add_pool(struct kbase_mem_pool *pool);
+
+/**
+ * kbase_csf_scheduler_pages_defer_ctrl_drop_pool() - Remove pool from pages_defer_ctrl
+ *                                                    lists
+ *
+ * @pool: Pointer to the memory pool.
+ * @from_defer_ctrl: Indicating the caller is defer_controller.
+ *
+ * During operation a pool with deferred pages can be on one of the scheduler-owned
+ * pages_defer_ctrl lists. This function removes the given pool from the managed lists.
+ *
+ * Note, the caller must own the pool by locking on its lock.
+ */
+void kbase_csf_scheduler_pages_defer_ctrl_drop_pool(struct kbase_mem_pool *pool,
+						    bool from_defer_ctrl);
+
 /**
  * kbase_csf_scheduler_reval_idleness_post_sleep() - Check GPU's idleness after
  *                                                   putting MCU to sleep state
@@ -635,7 +784,6 @@ void kbase_csf_scheduler_reval_idleness_post_sleep(struct kbase_device *kbdev);
  * Return: 0 if all the CSGs were suspended, otherwise an error code.
  */
 int kbase_csf_scheduler_handle_runtime_suspend(struct kbase_device *kbdev);
-#endif
 
 /**
  * kbase_csf_scheduler_process_gpu_idle_event() - Process GPU idle IRQ
@@ -687,7 +835,6 @@ u32 kbase_csf_scheduler_get_nr_active_csgs_locked(struct kbase_device *kbdev);
  */
 void kbase_csf_scheduler_force_wakeup(struct kbase_device *kbdev);
 
-#ifdef KBASE_PM_RUNTIME
 /**
  * kbase_csf_scheduler_force_sleep() - Forcefully put the Scheduler to sleeping
  *                                     state.
@@ -700,9 +847,77 @@ void kbase_csf_scheduler_force_wakeup(struct kbase_device *kbdev);
  * This function is only used for testing purpose.
  */
 void kbase_csf_scheduler_force_sleep(struct kbase_device *kbdev);
-#endif
 
+/**
+ * kbase_csf_scheduler_check_gls_success() - Save CSG slots state after suspend
+ *
+ * @kbdev: Pointer to the device
+ *
+ * This function saves the state of the CSG slots after the GPU has been
+ * suspended using GPU-level suspension. This must always be called after the
+ * MCU has powered down during the runtime suspension process.
+ *
+ * Return: true if all slots have stopped, false otherwise
+ */
+bool kbase_csf_scheduler_check_gls_success(struct kbase_device *kbdev);
+
+/**
+ * kbase_csf_scheduler_finalize_gpu_suspend() - Transition the scheduler to
+ *                                              SUSPENDED state
+ *
+ * @kbdev: Pointer to the device
+ *
+ * This function performs the final maintenance steps after the GPU has been
+ * successfully suspended.
+ *
+ * Return: true if the scheduler should be woken up again due to activities
+ */
+bool kbase_csf_scheduler_finalize_gpu_suspend(struct kbase_device *kbdev);
+
+/**
+ * kbase_csf_scheduler_pm_single_refcount() - Informs scheduler that there is
+ *                                            only 1 refcount for the PM
+ *
+ * @kbdev: Pointer to the device
+ *
+ * This function is called by the Power Manager when the active_count value
+ * drops to 1. This is used by the scheduler to detect if it should re-execute
+ * a missed GPU idle event. This can happen if, at the point the GPU becomes
+ * idle, the GPU could not be powered down if the GPU was used by something
+ * else.
+ *
+ * This is only relevant to GPU-level suspension when autosuspend_delay_ms is
+ * set to 0, which is a special case that forces the scheduler to suspend
+ * immediately rather than allowing the MCU to go to sleep.
+ */
+void kbase_csf_scheduler_pm_single_refcount(struct kbase_device *kbdev);
+
+/**
+ * is_gpu_level_suspend_supported() - Whether GPU-level suspend is supported
+ *
+ * @kbdev: Pointer to the device
+ *
+ * Return: true if GPU-level suspend is supported
+ */
 bool is_gpu_level_suspend_supported(struct kbase_device *const kbdev);
 
+/**
+ * kbase_csf_scheduler_wakeup() - Wake up scheduler
+ *
+ * @kbdev: Pointer to the device
+ */
+void kbase_csf_scheduler_wakeup(struct kbase_device *kbdev);
+
+
+/**
+ * kbase_csf_scheduler_mark_unsuspended_csgs() - Process not suspended CSGs
+ *                                               and report if there are any.
+ *
+ * @kbdev: Pointer to the device
+ *
+ * Return: true if there are any not suspended CSGs processed
+ *
+ */
+bool kbase_csf_scheduler_mark_unsuspended_csgs(struct kbase_device *kbdev);
 
 #endif /* _KBASE_CSF_SCHEDULER_H_ */

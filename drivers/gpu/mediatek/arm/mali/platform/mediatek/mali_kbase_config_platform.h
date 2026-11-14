@@ -23,3 +23,4 @@
 
 extern struct kbase_clk_rate_trace_op_conf clk_rate_trace_ops;
 extern struct kbase_pm_callback_conf pm_callbacks;
+

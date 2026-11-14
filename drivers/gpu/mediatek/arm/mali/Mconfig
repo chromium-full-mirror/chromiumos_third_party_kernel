@@ -30,8 +30,6 @@ menuconfig MALI_MTK
 config MALI_MTK_PLATFORM_NAME
 	depends on MALI_MTK
 	string "Platform name"
-	default "hisilicon" if PLATFORM_HIKEY960
-	default "hisilicon" if PLATFORM_HIKEY970
 	default "devicetree"
 	help
 	  Enter the name of the desired platform configuration directory to
@@ -50,6 +48,7 @@ choice
 config MALI_MTK_REAL_HW
 	bool "Enable build of Mali kernel driver for real HW"
 	depends on MALI_MTK
+	tag ARM_INTERNAL
 	help
 	  This is the default HW backend.
 
@@ -65,14 +64,6 @@ config MALI_MTK_NO_MALI
 	  completed the task.
 
 endchoice
-
-config MALI_MTK_IS_FPGA
-	bool "Enable build of Mali kernel driver for FPGA"
-	depends on MALI_MTK
-	default n
-	default y if PLATFORM_IS_FPGA
-	help
-	  This is the default HW backend.
 
 
 config MALI_MTK_CSF_SUPPORT
@@ -113,20 +104,10 @@ config MALI_MTK_ENABLE_TRACE
 	depends on MALI_MTK
 	default y if MALI_MTK_DEBUG
 	default n
+	tag ARM_INTERNAL
 	help
 	  Enables tracing in kbase. Trace log available through
 	  the "mali_trace" debugfs file, when the CONFIG_DEBUG_FS is enabled
-
-config MALI_MTK_ARBITER_SUPPORT
-	bool "Enable arbiter support for Mali"
-	depends on MALI_MTK
-	default n
-	help
-	  Enable support for the arbiter interface in the driver.
-	  This allows an external arbiter to manage driver access
-	  to GPU hardware in a virtualized environment
-
-	  If unsure, say N.
 
 config DMA_BUF_SYNC_IOCTL_SUPPORTED
 	bool "Enable Kernel DMA buffers support DMA_BUF_IOCTL_SYNC"
@@ -138,6 +119,7 @@ config MALI_MTK_DMA_BUF_MAP_ON_DEMAND
 	depends on MALI_MTK
 	default n
 	default y if !DMA_BUF_SYNC_IOCTL_SUPPORTED
+	tag ARM_INTERNAL
 	help
 	  This option will cause kbase to set up the GPU mapping of imported
 	  dma-buf when needed to run atoms. This is the legacy behavior.
@@ -149,6 +131,7 @@ config MALI_MTK_DMA_BUF_LEGACY_COMPAT
 	bool "Enable legacy compatibility cache flush on dma-buf map"
 	depends on MALI_MTK && !MALI_MTK_DMA_BUF_MAP_ON_DEMAND
 	default n
+	tag ARM_INTERNAL
 	help
 	  This option enables compatibility with legacy dma-buf mapping
 	  behavior, then the dma-buf is mapped on import, by adding cache
@@ -161,7 +144,6 @@ config MALI_MTK_DMA_BUF_LEGACY_COMPAT
 
 config MALI_MTK_CORESIGHT
 	depends on MALI_MTK && MALI_MTK_CSF_SUPPORT && !NO_MALI
-	select CSFFW_DEBUG_FW_AS_RW
 	bool "Enable Kbase CoreSight tracing support"
 	default n
 
@@ -186,18 +168,6 @@ config MALI_MTK_CORESTACK
 
 	  If unsure, say N.
 
-config MALI_MTK_PAGE_MIGRATION_SUPPORT
-	bool "Compile with page migration support"
-	depends on MALI_MTK && MALI_MTK_EXPERT
-	default y
-	default n if ANDROID
-	help
-	  Compile in support for page migration.
-	  If set to disabled ('n') then page migration cannot
-	  be enabled at all. If set to enabled, then page migration
-	  support is explicitly compiled in. This has no effect when
-	  PAGE_MIGRATION_OVERRIDE is disabled.
-
 config MALI_MTK_LARGE_PAGE_SUPPORT
 	bool "Support for 2MB page allocations"
 	depends on BACKEND_KERNEL
@@ -215,7 +185,7 @@ config MALI_MTK_LARGE_PAGE_SUPPORT
 
 config MALI_MTK_PAGE_MIGRATION
 	bool "Support for page migration"
-	depends on MALI_MTK && MALI_MTK_EXPERT && BACKEND_KERNEL
+	depends on MALI_MTK && MALI_MTK_EXPERT
 	default n
 	help
 	  EXPERIMENTAL: allows runtime page migration to be operational (non-Android platforms).
@@ -290,30 +260,19 @@ config MALI_MTK_JOB_DUMP
 	bool "Enable system level support needed for job dumping"
 	depends on MALI_MTK && MALI_MTK_EXPERT
 	default n
+	tag ARM_INTERNAL
 	help
 	  Choose this option to enable system level support needed for
 	  job dumping. This is typically used for instrumentation but has
 	  minimal overhead when not in use. Enable only if you know what
 	  you are doing.
 
-config MALI_MTK_PWRSOFT_765
-	bool "Enable workaround for PWRSOFT-765"
-	depends on MALI_MTK && MALI_MTK_EXPERT
-	default n
-	help
-	  PWRSOFT-765 fixes devfreq cooling devices issues. The fix was merged
-	  in kernel v4.10, however if backported into the kernel then this
-	  option must be manually selected.
-
-	  If using kernel >= v4.10 then say N, otherwise if devfreq cooling
-	  changes have been backported say Y to avoid compilation errors.
-
-
 config MALI_MTK_HW_ERRATA_1485982_NOT_AFFECTED
 	bool "Disable workaround for KBASE_HW_ISSUE_GPU2017_1336"
 	depends on MALI_MTK && MALI_MTK_EXPERT
 	default n
-	default y if PLATFORM_JUNO
+	default y if PLATFORM_VERSAL || PLATFORM_JUNO
+	tag ARM_INTERNAL
 	help
 	  This option disables the default workaround for GPU2017-1336. The
 	  workaround keeps the L2 cache powered up except for powerdown and reset.
@@ -352,6 +311,7 @@ choice
 config MALI_MTK_FW_TRACE_MODE_MANUAL
 	bool "manual mode"
 	depends on MALI_MTK
+	tag ARM_INTERNAL
 	help
 	  firmware log can be read manually by the userspace (and it will
 	  also be dumped automatically into dmesg on GPU reset).
@@ -359,6 +319,7 @@ config MALI_MTK_FW_TRACE_MODE_MANUAL
 config MALI_MTK_FW_TRACE_MODE_AUTO_PRINT
 	bool "automatic printing mode"
 	depends on MALI_MTK
+	tag ARM_INTERNAL
 	help
 	  firmware log will be periodically emptied into dmesg, manual
 	  reading through debugfs is disabled.
@@ -366,6 +327,7 @@ config MALI_MTK_FW_TRACE_MODE_AUTO_PRINT
 config MALI_MTK_FW_TRACE_MODE_AUTO_DISCARD
 	bool "automatic discarding mode"
 	depends on MALI_MTK
+	tag ARM_INTERNAL
 	help
 	  firmware log will be periodically discarded, the remaining log can be
 	  read manually by the userspace (and it will also be dumped

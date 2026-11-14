@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note
 #
-# (C) COPYRIGHT 2012-2024 ARM Limited. All rights reserved.
+# (C) COPYRIGHT 2012-2026 ARM Limited. All rights reserved.
 #
 # This program is free software and is provided to you under the terms of the
 # GNU General Public License version 2 as published by the Free Software
@@ -18,24 +18,27 @@
 #
 #
 
-# make $(src) as absolute path if it is not already, by prefixing $(srctree)
+# Make the driver source root absolute without modifying Kbuild's $(src), by prefixing
+# $(srctree) or $(srcroot), depending on Kernel Version (use srctree for < 6.13).
 # This is to prevent any build issue due to wrong path.
-src:=$(if $(patsubst /%,,$(src)),$(srctree)/$(src),$(src))
+ifeq ($(shell expr $(VERSION) \>= 6), 1)
+    ifeq ($(VERSION), 6)
+        ifeq ($(shell expr $(PATCHLEVEL) \< 13), 1)
+            mali_kbase_src:=$(if $(patsubst /%,,$(src)),$(srctree)/$(src),$(src))
+        else
+            mali_kbase_src:=$(if $(patsubst /%,,$(src)),$(realpath $(srcroot))/$(src),$(src))
+        endif
+    else
+        mali_kbase_src:=$(if $(patsubst /%,,$(src)),$(realpath $(srcroot))/$(src),$(src))
+    endif
+else
+    mali_kbase_src:=$(if $(patsubst /%,,$(src)),$(srctree)/$(src),$(src))
+endif
 
 #
 # Prevent misuse when Kernel configurations are not present by default
 # in out-of-tree builds
 #
-ifneq ($(CONFIG_ANDROID),n)
-ifeq ($(CONFIG_GPU_TRACEPOINTS),n)
-    $(error CONFIG_GPU_TRACEPOINTS must be set in Kernel configuration)
-endif
-endif
-
-ifeq ($(CONFIG_DMA_SHARED_BUFFER),n)
-    $(error CONFIG_DMA_SHARED_BUFFER must be set in Kernel configuration)
-endif
-
 ifeq ($(CONFIG_PM_DEVFREQ),n)
     $(error CONFIG_PM_DEVFREQ must be set in Kernel configuration)
 endif
@@ -69,7 +72,7 @@ endif
 #
 
 # Driver version string which is returned to userspace via an ioctl
-MALI_RELEASE_NAME ?= '"r51p0-00eac0"'
+MALI_RELEASE_NAME ?= '"r56p1-00eac0"'
 # Set up defaults if not defined by build system
 ifeq ($(CONFIG_MALI_MTK_DEBUG), y)
     MALI_UNIT_TEST = 1
@@ -85,12 +88,9 @@ MALI_PLATFORM_DIR := $(shell echo $(CONFIG_MALI_MTK_PLATFORM_NAME))
 
 ifeq ($(CONFIG_MALI_MTK_CSF_SUPPORT),y)
     MALI_JIT_PRESSURE_LIMIT_BASE = 0
-    MALI_USE_CSF = 1
 else
     MALI_JIT_PRESSURE_LIMIT_BASE ?= 1
-    MALI_USE_CSF ?= 0
 endif
-
 
 ifneq ($(CONFIG_MALI_MTK_KUTF), n)
     MALI_KERNEL_TEST_API ?= 1
@@ -110,7 +110,6 @@ endif
 #
 ccflags-y = \
     -DMALI_CUSTOMER_RELEASE=$(MALI_CUSTOMER_RELEASE) \
-    -DMALI_USE_CSF=$(MALI_USE_CSF) \
     -DMALI_KERNEL_TEST_API=$(MALI_KERNEL_TEST_API) \
     -DMALI_UNIT_TEST=$(MALI_UNIT_TEST) \
     -DMALI_COVERAGE=$(MALI_COVERAGE) \
@@ -118,35 +117,32 @@ ccflags-y = \
     -DMALI_JIT_PRESSURE_LIMIT_BASE=$(MALI_JIT_PRESSURE_LIMIT_BASE) \
     -DMALI_PLATFORM_DIR=$(MALI_PLATFORM_DIR)
 
-
 ifeq ($(KBUILD_EXTMOD),)
 # in-tree
-    ccflags-y +=-DMALI_KBASE_PLATFORM_PATH=../../$(src)/platform/$(CONFIG_MALI_MTK_PLATFORM_NAME)
+    ccflags-y +=-DMALI_KBASE_PLATFORM_PATH=../../$(mali_kbase_src)/platform/$(CONFIG_MALI_MTK_PLATFORM_NAME)
 else
 # out-of-tree
-    ccflags-y +=-DMALI_KBASE_PLATFORM_PATH=$(src)/platform/$(CONFIG_MALI_MTK_PLATFORM_NAME)
+    ccflags-y +=-DMALI_KBASE_PLATFORM_PATH=$(mali_kbase_src)/platform/$(CONFIG_MALI_MTK_PLATFORM_NAME)
 endif
 
 ccflags-y += \
     -I$(srctree)/include/linux \
     -I$(srctree)/drivers/staging/android \
-    -I$(src) \
-    -I$(src)/platform/$(MALI_PLATFORM_DIR) \
-    -I$(src)/../../../base \
-    -I$(src)/../../../../include
+    -I$(mali_kbase_src) \
+    -I$(mali_kbase_src)/platform/$(MALI_PLATFORM_DIR) \
+    -I$(mali_kbase_src)/../../../base \
+    -I$(mali_kbase_src)/../../../../include
 
 # *** MTK ***
 MTK_PLATFORM := mt8196
-include $(src)/Kbuild-mtk-custom-env
-ccflags-y += -I$(src)/include
+include $(mali_kbase_src)/Kbuild-mtk-custom-env
+ccflags-y += -I$(mali_kbase_src)/include
 subdir-ccflags-y += $(ccflags-y)
 
 #
 # Kernel Modules
 #
 obj-$(CONFIG_MALI_MTK) += mali_kbase.o
-# CHROMIUM: we don't port arbitration/ to production
-# obj-$(CONFIG_MALI_MTK_ARBITRATION) += ../arbitration/
 obj-$(CONFIG_MALI_MTK_KUTF)    += tests/
 
 mali_kbase-y := \
@@ -178,15 +174,15 @@ mali_kbase-y := \
     mali_kbase_mem_pool_debugfs.o \
     mali_kbase_debugfs_helper.o \
     mali_kbase_as_fault_debugfs.o \
-    mali_kbase_regs_history_debugfs.o \
     mali_kbase_dvfs_debugfs.o \
     mali_power_gpu_frequency_trace.o \
     mali_kbase_trace_gpu_mem.o \
-    mali_kbase_pbha.o
+    mali_kbase_pbha.o \
+    mali_kbase_io.o \
+    mali_kbase_am.o \
+    mali_kbase_am_reg.o
 
 mali_kbase-$(CONFIG_DEBUG_FS) += mali_kbase_pbha_debugfs.o
-
-mali_kbase-$(CONFIG_MALI_MTK_CINSTR_GWT) += mali_kbase_gwt.o
 
 mali_kbase-$(CONFIG_SYNC_FILE) += \
     mali_kbase_fence_ops.o \
@@ -197,46 +193,29 @@ mali_kbase-$(CONFIG_MALI_MTK_TRACE_POWER_GPU_WORK_PERIOD) += \
         mali_power_gpu_work_period_trace.o \
         mali_kbase_gpu_metrics.o
 
-ifneq ($(CONFIG_MALI_MTK_CSF_SUPPORT),y)
-    mali_kbase-y += \
-        mali_kbase_jm.o \
-        mali_kbase_dummy_job_wa.o \
-        mali_kbase_debug_job_fault.o \
-        mali_kbase_event.o \
-        mali_kbase_jd.o \
-        mali_kbase_jd_debugfs.o \
-        mali_kbase_js.o \
-        mali_kbase_js_ctx_attr.o \
-        mali_kbase_kinstr_jm.o
-
-    mali_kbase-$(CONFIG_SYNC_FILE) += \
-        mali_kbase_fence_ops.o \
-        mali_kbase_fence.o
-endif
-
 
 INCLUDE_SUBDIR = \
-    $(src)/arbiter/Kbuild \
-    $(src)/context/Kbuild \
-    $(src)/debug/Kbuild \
-    $(src)/device/Kbuild \
-    $(src)/backend/gpu/Kbuild \
-    $(src)/mmu/Kbuild \
-    $(src)/tl/Kbuild \
-    $(src)/hwcnt/Kbuild \
-    $(src)/gpu/Kbuild \
-    $(src)/hw_access/Kbuild \
-    $(src)/thirdparty/Kbuild \
-    $(src)/platform/$(MALI_PLATFORM_DIR)/Kbuild
+    $(mali_kbase_src)/context/Kbuild \
+    $(mali_kbase_src)/debug/Kbuild \
+    $(mali_kbase_src)/device/Kbuild \
+    $(mali_kbase_src)/backend/gpu/Kbuild \
+    $(mali_kbase_src)/mmu/Kbuild \
+    $(mali_kbase_src)/tl/Kbuild \
+    $(mali_kbase_src)/hwcnt/Kbuild \
+    $(mali_kbase_src)/gpu/Kbuild \
+    $(mali_kbase_src)/hw_access/Kbuild \
+    $(mali_kbase_src)/thirdparty/Kbuild \
+    $(mali_kbase_src)/platform/$(MALI_PLATFORM_DIR)/Kbuild
+
 
 ifeq ($(CONFIG_MALI_MTK_CSF_SUPPORT),y)
-    INCLUDE_SUBDIR += $(src)/csf/Kbuild
+    INCLUDE_SUBDIR += $(mali_kbase_src)/csf/Kbuild
 endif
 
 
 ifeq ($(CONFIG_MALI_MTK_DEVFREQ),y)
     ifeq ($(CONFIG_DEVFREQ_THERMAL),y)
-        INCLUDE_SUBDIR += $(src)/ipa/Kbuild
+        INCLUDE_SUBDIR += $(mali_kbase_src)/ipa/Kbuild
     endif
 endif
 
@@ -251,5 +230,5 @@ endif
 # *** MTK Proprietary ***
 MALI_PLATFORM_DIR := mediatek
 export MALI_PLATFORM_DIR
-include $(src)/platform/$(MALI_PLATFORM_DIR)/mtk_platform_common/Kbuild
-include $(src)/base/arm/Kbuild
+include $(mali_kbase_src)/platform/$(MALI_PLATFORM_DIR)/mtk_platform_common/Kbuild
+include $(mali_kbase_src)/base/arm/Kbuild
