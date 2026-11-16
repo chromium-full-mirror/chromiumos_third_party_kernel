@@ -18,7 +18,8 @@ u32 mtk_dp_read_v2(struct mtk_dp *mtk_dp, u32 offset);
 void mtk_dp_mask_v2(struct mtk_dp *mtk_dp, u32 offset, u32 val, u32 mask);
 void mtk_dp_write_byte_v2(struct mtk_dp *mtk_dp, u32 addr, u8 val, u32 mask);
 void mtk_dp_video_enable_v2(struct mtk_dp *mtk_dp, const enum dp_encoder_id encoder_id);
-void mtk_dp_video_disable_v2(struct mtk_dp *mtk_dp, const enum dp_encoder_id encoder_id);
+void mtk_dp_video_disable_v2(struct mtk_dp *mtk_dp, const enum dp_encoder_id encoder_id,
+			     struct mtk_dp_con *mtk_con);
 void mtk_dp_audio_pg_enable_v2(struct mtk_dp *mtk_dp, const enum dp_encoder_id encoder_id,
 			       int channel, int fs, u8 enable);
 void mtk_dp_audio_config_v2(struct mtk_dp *mtk_dp, const enum dp_encoder_id encoder_id);
@@ -36,59 +37,8 @@ u32 mtk_dp_dsc_cal_clock_v2(struct drm_display_mode *mode);
 void mtk_dp_dsc_check_prepare_v2(struct mtk_dp *mtk_dp, const enum dp_encoder_id encoder_id);
 int mtk_dp_set_dsc_decompression_flag_v2(struct drm_dp_aux *aux, u8 flag, bool set);
 void mtk_dp_fec_enable_v2(struct mtk_dp *mtk_dp);
-
-static inline struct mtk_dp_con *encoder_to_mtk_con(struct drm_encoder *encoder,
-						    enum drm_dp_mst_mode dp_mode)
-{
-	struct drm_connector *connector;
-	struct mtk_dp_con *mtk_con = NULL;
-	struct drm_device *dev = encoder->dev;
-	struct drm_connector_list_iter conn_iter;
-
-	drm_connector_list_iter_begin(dev, &conn_iter);
-	drm_for_each_connector_iter(connector, &conn_iter) {
-		if (connector && connector->possible_encoders & drm_encoder_mask(encoder)) {
-			mtk_con = container_of(connector, struct mtk_dp_con, connector);
-			if (mtk_con->encoder == encoder && mtk_con->dp_mode == dp_mode)
-				break;
-		}
-	}
-	drm_connector_list_iter_end(&conn_iter);
-
-	if (!mtk_con)
-		dev_err(mtk_con->mtk_dp->dev, "fail to find the mtk connector by the encoder");
-
-	return mtk_con;
-}
-
-static inline int mtk_dp_con_id(struct mtk_dp *mtk_dp, struct mtk_dp_con *mtk_con)
-{
-	int i = 0;
-
-	for (i = 0; i < ARRAY_SIZE(mtk_dp->mtk_con); i++) {
-		if (mtk_dp->mtk_con[i] && mtk_dp->mtk_con[i] == mtk_con)
-			return i;
-	}
-
-	dev_err(mtk_dp->dev, "[DPTX] fail to find the connector id\n");
-	return -ENODEV;
-}
-
-static inline int encoder_id_to_con_id(struct mtk_dp *mtk_dp,
-				       int encoder_id, enum drm_dp_mst_mode dp_mode)
-{
-	int i = 0;
-
-	for (i = 0; i < ARRAY_SIZE(mtk_dp->mtk_con); i++) {
-		if (mtk_dp->mtk_con[i] && mtk_dp->mtk_con[i]->encoder &&
-		    mtk_dp->mtk_con[i]->encoder_id == encoder_id &&
-			mtk_dp->mtk_con[i]->dp_mode == dp_mode)
-			return i;
-	}
-
-	dev_err(mtk_dp->dev, "[DPTX] fail to find the connector id by the encoder id\n");
-	return -ENODEV;
-}
+void mtk_dp_con_init_link_bad_work(struct mtk_dp_con *mtk_con);
+void mtk_dp_con_cancel_link_bad_work(struct mtk_dp_con *mtk_con);
 
 static inline bool mtk_dp_timing_alignment_valid(struct mtk_dp *mtk_dp, struct drm_display_mode *mode)
 {
@@ -101,15 +51,33 @@ static inline bool mtk_dp_timing_alignment_valid(struct mtk_dp *mtk_dp, struct d
 	if (!IS_EVEN(mode->hdisplay) || !IS_MULTIPLE_OF_4(hfront_porch) ||
 	    !IS_MULTIPLE_OF_4(hsync_len) || !IS_MULTIPLE_OF_4(hback_porch) ||
 	    !IS_MULTIPLE_OF_4(mode->htotal)) {
-	    dev_err(mtk_dp->dev, "[DPTX] dp timing not meet alignment\n");
+		dev_err(mtk_dp->dev, "[DPTX] dp timing not meet alignment\n");
 		return false;
 	}
 
 	return true;
 }
 
+/* Pairs with the release store when the MST connector claims its encoder. */
+static inline struct drm_encoder *mtk_dp_con_encoder(struct mtk_dp_con *mtk_con)
+{
+	return smp_load_acquire(&mtk_con->encoder);
+}
+
 static inline bool mst_con_with_encoder(struct mtk_dp_con *mtk_con)
 {
-	return mtk_con && mtk_con->encoder && mtk_con->dp_mode == DRM_DP_MST;
+	return mtk_con && mtk_dp_con_encoder(mtk_con) && mtk_con->dp_mode == DRM_DP_MST;
+}
+
+/* Return the SST connector when it is attached to @encoder_id. */
+static inline struct mtk_dp_con *mtk_dp_sst_con_by_encoder(struct mtk_dp *mtk_dp,
+							   int encoder_id)
+{
+	struct mtk_dp_con *mtk_con = mtk_dp->sst_con;
+
+	if (!mtk_con || !mtk_con->encoder || mtk_con->encoder_id != encoder_id)
+		return NULL;
+
+	return mtk_con;
 }
 #endif

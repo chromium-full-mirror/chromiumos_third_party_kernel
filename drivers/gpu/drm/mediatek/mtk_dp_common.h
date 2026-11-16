@@ -21,9 +21,7 @@
 #define SUPPORT_YUV422		1
 
 #define DP_ENCODER_NUM		2
-#define DP_CONNECTOR_NUM	16
 #define DP_PAYLOAD_MAX		8
-#define DP_FIRST_CON		0
 #define DP_SST_ENCODER_PORT	0
 #define DP_ENCODER_ENDPOINT	0
 
@@ -33,11 +31,15 @@
 #define HPD_CONNECT			BIT(0)
 #define HPD_DISCONNECT		BIT(10)
 #define HPD_INITIAL_STATE	0
-#define HPD_INT_EVNET		BIT(2)
+#define HPD_INT_EVENT		BIT(2)
 
 #define DP_HPD_DEBOUNCE		100
 
 #define DP_DSC_BPP			8
+
+/* LTTPR mode selector; AUTO uses non-transparent mode for short chains. */
+#define MTK_DP_LTTPR_MODE_AUTO		0x00
+#define MTK_DP_LTTPR_AUTO_MAX_COUNT	3
 
 #define DP_BITWIDTH_16		BIT(0)
 #define DP_BITWIDTH_20		BIT(1)
@@ -280,6 +282,8 @@ struct mtk_dp_data {
 	u32 phyd_ana_lan_offset[4];
 	u8 max_link_rate;
 	u8 max_lane_count;
+	bool support_lttpr;
+	u8 lttpr_mode;
 	u8 encoder_num;
 	enum drm_mode_status (*mst_encoder_mode_valid)(u8 encoder_id,
 						       const struct drm_display_mode *mode);
@@ -307,7 +311,7 @@ struct dp_timing_parameter {
 	bool vsp;
 	u16 vbp;
 	u8 frame_rate;
-	u64 pixcel_rate;
+	u64 pixel_rate;
 	int video_ip_mode;
 	union dp_misc misc;
 };
@@ -347,12 +351,17 @@ struct dp_training_info {
 	bool dwn_strm_port_present : 1;
 	bool cr_done : 1;
 	bool eq_done : 1;
+	bool lttpr_non_transparent : 1;
 
 	u8 dp_version;
 	u8 max_link_rate;
 	u8 max_link_lane_count;
 	u8 link_rate;
 	u8 link_lane_count;
+	u8 lttpr_common_caps[DP_LTTPR_COMMON_CAP_SIZE];
+	u8 lttpr_count;
+	u8 lttpr_phy_caps[DP_MAX_LTTPR_COUNT][DP_LTTPR_PHY_CAP_SIZE];
+	bool lttpr_phy_caps_valid;
 	u16 phy_status;
 	u8 dpcd_rev;
 	u8 sink_count;
@@ -369,6 +378,7 @@ struct mtk_dp_con {
 	struct drm_dp_mst_port *port;
 	struct drm_connector connector;
 	struct drm_encoder *encoder;
+	struct work_struct link_bad_work;
 	enum dp_encoder_id encoder_id;
 
 	struct drm_dp_aux *dsc_aux;
@@ -376,6 +386,9 @@ struct mtk_dp_con {
 	u8 fec_cap;
 	u8 dsc_hblank_expansion_quirk:1;
 	u8 dsc_decompression_enabled:1;
+	u16 hdcp_start_slot;
+	u16 hdcp_end_slot;
+	bool hdcp_slot_valid;
 
 	/*
 	 * @edid is read by the connector probe and dropped by the HPD event
@@ -385,8 +398,17 @@ struct mtk_dp_con {
 	 */
 	struct mutex edid_lock;
 	struct edid *edid;
+	const struct drm_edid *drm_edid;
 	enum drm_dp_mst_mode dp_mode;
 	bool video_enable;
+	/*
+	 * drm_dp_add_payload_part1() has run for this connector and
+	 * drm_dp_remove_payload_part2() has not, whether or not the stream
+	 * came up. Under mst_mutex.
+	 */
+	bool payload_added;
+	/* Restart scratch for an MST payload commit; protected by mst_mutex. */
+	bool mst_restart;
 };
 
 struct mtk_dp_bridge {
@@ -432,6 +454,11 @@ struct mtk_dp {
 	struct mutex hdcp_mutex;
 	/* This mutex is used to synchronize MST operations in the driver */
 	struct mutex mst_mutex;
+	/* Serializes MST connector encoder assignment during best_encoder(). */
+	struct mutex mst_encoder_lock;
+	/* Serialize link training requested by resume, HPD, and modeset paths. */
+	struct mutex training_mutex;
+	unsigned long training_state;
 
 	void __iomem *regs;
 	void __iomem *phyd_regs;
@@ -440,6 +467,7 @@ struct mtk_dp {
 
 	int disp_state;
 	bool dp_ready;
+	bool link_status_bad;
 
 	struct mtk_drm_private *priv;
 	struct dp_phy_parameter phy_params[DP_PHY_LEVEL_COUNT];
@@ -460,8 +488,12 @@ struct mtk_dp {
 	bool mst_enable;
 	bool mst_start;
 	u8 mst_enable_count;
+	u8 mst_probed_rate;
+	u8 mst_probed_lane_count;
+	struct drm_property *max_bpc_property;
 	struct drm_dp_mst_topology_mgr mgr;
-	struct mtk_dp_con *mtk_con[DP_CONNECTOR_NUM];
+	/* The SST connector is device-lifetime; MST connectors use DRM's list. */
+	struct mtk_dp_con *sst_con;
 	struct mtk_dp_bridge *mtk_bridge[DP_ENCODER_NUM];
 
 	/* For audio */

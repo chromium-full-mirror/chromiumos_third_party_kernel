@@ -11,6 +11,9 @@ config DRM_MEDIATEK
 	select DRM_MIPI_DSI
 	select DRM_PANEL
 	select VIDEOMODE_HELPERS
+	# mtk_drm_drv.c calls the DP MST helpers whenever DRM_MEDIATEK_DP is set.
+	select DRM_DISPLAY_HELPER if DRM_MEDIATEK_DP != n
+	select DRM_DISPLAY_DP_HELPER if DRM_MEDIATEK_DP != n
 	help
 	  Choose this option if you have a Mediatek SoCs.
 	  The module will be called mediatek-drm

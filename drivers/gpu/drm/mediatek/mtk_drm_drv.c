@@ -24,6 +24,7 @@
 #include <drm/drm_of.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
+#include <drm/display/drm_dp_mst_helper.h>
 
 #include <drm/mediatek_drm.h>
 
@@ -84,9 +85,34 @@ mtk_drm_mode_fb_create(struct drm_device *dev,
 	return drm_gem_fb_create(dev, file, cmd);
 }
 
+static int mtk_atomic_check(struct drm_device *dev,
+			    struct drm_atomic_state *state)
+{
+	int ret;
+
+	ret = drm_atomic_helper_check(dev, state);
+	if (ret)
+		return ret;
+
+	/*
+	 * Validate MST bandwidth once per commit, after every bridge has had a
+	 * chance to add its payload to the state. This also covers commits that
+	 * only disable a stream.
+	 */
+#if IS_ENABLED(CONFIG_DRM_MEDIATEK_DP)
+	ret = drm_dp_mst_atomic_check(state);
+	if (ret) {
+		drm_err(dev, "drm_dp_mst_atomic_check() failed: %d\n", ret);
+		return ret;
+	}
+#endif
+
+	return 0;
+}
+
 static const struct drm_mode_config_funcs mtk_drm_mode_config_funcs = {
 	.fb_create = mtk_drm_mode_fb_create,
-	.atomic_check = drm_atomic_helper_check,
+	.atomic_check = mtk_atomic_check,
 	.atomic_commit = drm_atomic_helper_commit,
 };
 

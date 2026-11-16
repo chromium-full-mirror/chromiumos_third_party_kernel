@@ -219,6 +219,7 @@
 #define REG_362C_AUX_TX_P0									(0x362c)
 #define REG_3630_AUX_TX_P0									(0x3630)
 #define REG_3634_AUX_TX_P0									(0x3634)
+#define REG_363C_AUX_TX_P0									(0x363c)
 #define REG_3640_AUX_TX_P0									(0x3640)
 #define REG_3644_AUX_TX_P0									(0x3644)
 #define REG_3648_AUX_TX_P0									(0x3648)

@@ -6,6 +6,7 @@
 #include <drm/display/drm_hdcp_helper.h>
 
 #include "mtk_dp_hdcp2.h"
+#include "mtk_dp_mst.h"
 #include "mtk_dp_reg_v2.h"
 #include "mtk_dp_v2.h"
 
@@ -759,7 +760,8 @@ static int mtk_dp_hdcp2x_authenticate(struct mtk_hdcp_info *hdcp_info)
 static void mtk_dp_hdcp2x_prepare_streams(struct mtk_hdcp_info *hdcp_info)
 {
 	struct mtk_dp *mtk_dp = container_of(hdcp_info, struct mtk_dp, hdcp_info);
-	u8 i = 0;
+	struct drm_connector_list_iter conn_iter;
+	struct drm_connector *connector;
 	u8 j = 0;
 
 	if (!mtk_dp->mst_enable) {
@@ -769,15 +771,26 @@ static void mtk_dp_hdcp2x_prepare_streams(struct mtk_hdcp_info *hdcp_info)
 		hdcp_info->hdcp2_info.hdcp_tx.stream_manage.streams[0].stream_type =
 			mtk_dp->con_state[DP_SST_ENCODER_PORT].content_type;
 	} else {
-		for (i = 0; i < ARRAY_SIZE(mtk_dp->mtk_con); i++) {
-			if (mst_con_with_encoder(mtk_dp->mtk_con[i]) &&
-				mtk_dp->mtk_con[i]->video_enable) {
-				hdcp_info->hdcp2_info.hdcp_tx.stream_manage.streams[j].stream_id = j;
-				hdcp_info->hdcp2_info.hdcp_tx.stream_manage.streams[j].stream_type =
-					mtk_dp->con_state[mtk_dp->mtk_con[i]->encoder_id].content_type;
-				j++;
-			}
+		drm_connector_list_iter_begin(mtk_dp->drm_dev, &conn_iter);
+		drm_for_each_connector_iter(connector, &conn_iter) {
+			struct mtk_dp_con *mtk_con;
+
+			if (!mtk_dp_mst_is_mst_con(mtk_dp, connector))
+				continue;
+
+			mtk_con = container_of(connector, struct mtk_dp_con, connector);
+			if (!mtk_dp_con_encoder(mtk_con) || !mtk_con->video_enable)
+				continue;
+
+			if (WARN_ON_ONCE(j >= HDCP_2_2_MAX_CONTENT_STREAMS_CNT))
+				break;
+
+			hdcp_info->hdcp2_info.hdcp_tx.stream_manage.streams[j].stream_id = j;
+			hdcp_info->hdcp2_info.hdcp_tx.stream_manage.streams[j].stream_type =
+				mtk_dp->con_state[mtk_con->encoder_id].content_type;
+			j++;
 		}
+		drm_connector_list_iter_end(&conn_iter);
 		hdcp_info->hdcp2_info.hdcp_tx.k = j;
 	}
 }
