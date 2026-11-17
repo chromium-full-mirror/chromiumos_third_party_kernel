@@ -409,6 +409,13 @@ struct mtk_dp_con {
 	bool payload_added;
 	/* Restart scratch for an MST payload commit; protected by mst_mutex. */
 	bool mst_restart;
+	/*
+	 * Mode taken from the new CRTC state when the stream was enabled.
+	 * Restarting a peer reads it instead of crtc->state, which a page
+	 * flip on that CRTC can swap and free. Under mst_mutex.
+	 */
+	struct drm_display_mode committed_mode;
+	bool committed_mode_valid;
 };
 
 struct mtk_dp_bridge {

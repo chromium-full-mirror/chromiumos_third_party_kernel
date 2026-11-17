@@ -295,6 +295,13 @@ static void mtk_dp_mst_hal_stream_enable(struct mtk_dp *mtk_dp, int encoder_id)
 		    READ_BYTE(mtk_dp, REG_3930_DP_MST_DPTX));
 }
 
+static void mtk_dp_mst_hal_stream_disable(struct mtk_dp *mtk_dp, int encoder_id)
+{
+	WRITE_BYTE_MASK(mtk_dp, REG_3930_DP_MST_DPTX, 0, BIT(encoder_id));
+	drm_dbg_kms(mtk_dp->drm_dev, "[DPTX] MST stream[%d] disable, REG(0x3930, 0x%x)\n",
+		    encoder_id, READ_BYTE(mtk_dp, REG_3930_DP_MST_DPTX));
+}
+
 static void mtk_dp_mst_hal_trigger_act(struct mtk_dp *mtk_dp)
 {
 	if (mtk_dp->training_info.link_rate < DP_LINK_RATE_UHBR10) {
@@ -725,10 +732,56 @@ static void mtk_dp_mst_drv_configure_stream(struct mtk_dp *mtk_dp,
 	mtk_dp_mst_drv_update_vcp_table(mtk_dp, state, mtk_con);
 }
 
+static bool mtk_dp_mst_drv_restore_stream(struct mtk_dp *mtk_dp,
+						  struct drm_atomic_state *state,
+						  struct mtk_dp_con *mtk_con)
+{
+	struct drm_dp_mst_topology_state *mst_state;
+	struct drm_dp_mst_atomic_payload *payload;
+	struct drm_display_mode *mode = &mtk_con->committed_mode;
+	enum dp_encoder_id id = mtk_con->encoder_id;
+
+	lockdep_assert_held(&mtk_dp->mst_mutex);
+
+	if (!mtk_con->committed_mode_valid)
+		return false;
+
+	mst_state = drm_atomic_get_new_mst_topology_state(state, &mtk_dp->mgr);
+	if (IS_ERR_OR_NULL(mst_state))
+		return false;
+
+	payload = drm_atomic_get_mst_payload_state(mst_state, mtk_con->port);
+	if (IS_ERR_OR_NULL(payload) || payload->delete || !payload->pbn)
+		return false;
+
+	/* Atomic checks also run for candidate modes and can overwrite these caches. */
+	drm_mode_copy(&mtk_dp->mode[id], mode);
+
+	mtk_dp->dsc_enable[id] = payload->dsc_enabled;
+	mtk_dp->info[id].format = DP_PIXELFORMAT_RGB;
+	mtk_dp->info[id].depth = DP_COLOR_DEPTH_8BIT;
+	if (mtk_dp->dsc_enable[id])
+		mtk_dp_dsc_check_prepare_v2(mtk_dp, id);
+
+	drm_dbg_kms(mtk_dp->drm_dev,
+		    "[DPTX] restore stream[%d] committed %dx%d@%d clk:%d dsc:%d payload_pbn:%d\n",
+		    id, mode->hdisplay, mode->vdisplay, drm_mode_vrefresh(mode),
+		    mode->clock, mtk_dp->dsc_enable[id], payload->pbn);
+
+	return true;
+}
+
 static void mtk_dp_mst_drv_start(struct mtk_dp *mtk_dp, struct drm_atomic_state *state,
 				 struct mtk_dp_con *mtk_con)
 {
 	int ret;
+
+	if (!mtk_dp_mst_drv_restore_stream(mtk_dp, state, mtk_con)) {
+		dev_err(mtk_dp->dev,
+			"[DPTX] no committed stream state for encoder %d\n",
+			mtk_con->encoder_id);
+		return;
+	}
 
 	/* update payload, after update vcpi */
 	ret = mtk_dp_mst_drv_update_payload(mtk_dp, state, mtk_con);
@@ -805,6 +858,7 @@ end:
 	drm_dp_send_power_updown_phy(&mtk_dp->mgr, mtk_con->port, false);
 
 	mtk_dp_video_disable_v2(mtk_dp, mtk_con->encoder_id, mtk_con);
+	mtk_dp_mst_hal_stream_disable(mtk_dp, mtk_con->encoder_id);
 
 	mtk_con->video_enable = false;
 	mtk_con->hdcp_slot_valid = false;
@@ -1208,6 +1262,9 @@ void mtk_dp_mst_atomic_disable(struct mtk_dp *mtk_dp, enum dp_encoder_id id,
 	if (!target || !target->port)
 		goto out;
 
+	/* A later enable in this commit caches the new mode again. */
+	target->committed_mode_valid = false;
+
 	drm_dbg_kms(mtk_dp->drm_dev, "[DPTX] bridge[%d] MST disable", id);
 	mtk_dp_mst_dump_stream_info(mtk_dp, id, target,
 				    __func__, __LINE__);
@@ -1290,6 +1347,8 @@ void mtk_dp_mst_atomic_enable(struct mtk_dp *mtk_dp, enum dp_encoder_id id,
 			      struct drm_atomic_state *state)
 {
 	struct drm_connector_list_iter conn_iter;
+	struct drm_connector_state *conn_state;
+	struct drm_crtc_state *crtc_state = NULL;
 	struct mtk_dp_con *mtk_con;
 	bool started = false;
 
@@ -1311,6 +1370,14 @@ void mtk_dp_mst_atomic_enable(struct mtk_dp *mtk_dp, enum dp_encoder_id id,
 			id, mtk_dp->training_info.cable_plug_in, mtk_dp->dp_ready);
 		goto out;
 	}
+
+	/* Take the mode from this commit's state, not from crtc->state. */
+	conn_state = drm_atomic_get_new_connector_state(state, &mtk_con->connector);
+	if (conn_state && conn_state->crtc)
+		crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
+	mtk_con->committed_mode_valid = !!crtc_state;
+	if (crtc_state)
+		drm_mode_copy(&mtk_con->committed_mode, &crtc_state->adjusted_mode);
 
 	mtk_dp_mst_drv_start(mtk_dp, state, mtk_con);
 	started = true;
@@ -1338,6 +1405,7 @@ int mtk_dp_mst_atomic_check(struct mtk_dp *mtk_dp, enum dp_encoder_id id,
 {
 	struct drm_atomic_state *state = crtc_state->state;
 	struct drm_dp_mst_topology_state *mst_state;
+	struct drm_dp_mst_atomic_payload *payload;
 	struct drm_dp_mst_port *port;
 	struct mtk_dp_con *mtk_con;
 	int pbn_need = 0;
@@ -1411,6 +1479,12 @@ int mtk_dp_mst_atomic_check(struct mtk_dp *mtk_dp, enum dp_encoder_id id,
 		ret = slot_allocated;
 		goto fail;
 	}
+	payload = drm_atomic_get_mst_payload_state(mst_state, port);
+	if (IS_ERR_OR_NULL(payload)) {
+		ret = -EINVAL;
+		goto fail;
+	}
+	payload->dsc_enabled = dsc;
 
 	/* drm_dp_mst_atomic_check() runs once per commit in mtk_atomic_check(). */
 	drm_mode_copy(&mtk_dp->mode[id], &crtc_state->adjusted_mode);

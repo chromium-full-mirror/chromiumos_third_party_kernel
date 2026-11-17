@@ -57,6 +57,15 @@ static void mtk_atomic_commit_tail(struct drm_atomic_state *state)
 {
 	struct drm_device *dev = state->dev;
 
+	/*
+	 * commit_work has waited for normal CRTC dependencies. MST payload slots
+	 * are shared by independent CRTCs, so wait for earlier MST commits too
+	 * and copy their committed slot assignments before programming streams.
+	 */
+#if IS_ENABLED(CONFIG_DRM_MEDIATEK_DP)
+	drm_dp_mst_atomic_wait_for_dependencies(state);
+#endif
+
 	drm_atomic_helper_commit_modeset_disables(dev, state);
 	drm_atomic_helper_commit_modeset_enables(dev, state);
 	drm_atomic_helper_commit_planes(dev, state,
@@ -69,6 +78,9 @@ static void mtk_atomic_commit_tail(struct drm_atomic_state *state)
 }
 
 static const struct drm_mode_config_helper_funcs mtk_drm_mode_config_helpers = {
+#if IS_ENABLED(CONFIG_DRM_MEDIATEK_DP)
+	.atomic_commit_setup = drm_dp_mst_atomic_setup_commit,
+#endif
 	.atomic_commit_tail = mtk_atomic_commit_tail,
 };
 
