@@ -2448,6 +2448,7 @@ int mvpu25_check_batch_flow(void *session,
 						void *cmd,
 						uint32_t sec_level,
 						uint32_t *kreg_kva,
+						u32 kreg_size,
 						uint32_t knl_num)
 {
 	int ret = 0;
@@ -2462,6 +2463,16 @@ int mvpu25_check_batch_flow(void *session,
 	uint32_t sample = 1;
 
 	uint32_t *buf_ptr = NULL;
+
+	if (knl_num == 0)
+		return 0;
+
+	if (!kreg_kva ||
+	    (u64)(knl_num - 1) * 72 + (38 + 1) * sizeof(u32) > kreg_size) {
+		pr_info("[MVPU][Sec] [ERROR] kreg size 0x%x too small for knl_num %u\n",
+			kreg_size, knl_num);
+		return -EINVAL;
+	}
 
 	for (i = 0; i < knl_num; i = i + sample) {
 		if (mvpu_loglvl_sec >= APUSYS_MVPU_LOG_DBG)
@@ -2478,9 +2489,6 @@ int mvpu25_check_batch_flow(void *session,
 		}
 
 		buf_ptr = (uint32_t *)((uintptr_t)kreg_kva + i*72);
-
-		if (buf_ptr == NULL)
-			goto END;
 
 		if ((buf_ptr[0] & 0x2) != 0) {
 			chk_base = buf_ptr[KREG_OFST_26];

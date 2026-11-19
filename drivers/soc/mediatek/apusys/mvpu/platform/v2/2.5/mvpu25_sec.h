@@ -361,6 +361,7 @@ int mvpu25_check_batch_flow(void *session,
 						void *cmd,
 						uint32_t sec_level,
 						uint32_t *kreg_kva,
+						u32 kreg_size,
 						uint32_t knl_num);
 
 int mvpu25_load_img(struct device *dev);

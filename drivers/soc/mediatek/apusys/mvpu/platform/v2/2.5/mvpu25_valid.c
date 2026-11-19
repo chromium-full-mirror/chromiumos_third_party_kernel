@@ -422,7 +422,10 @@ int mvpu25_validation(void *hnd)
 				pr_info("[MVPU][Sec] check flow\n");
 
 			knl_num = mvpu_req->header.reg_bundle_setting_0.s.kreg_kernel_num;
-			ret = mvpu25_check_batch_flow(session, cmd_hnd->cmd, sec_level, kreg_kva, knl_num);
+			ret = mvpu25_check_batch_flow(session, cmd_hnd->cmd,
+						      sec_level, kreg_kva,
+						      cmdbuf[MVPU_CMD_KREG_BASE_IDX].size,
+						      knl_num);
 
 			if (ret != 0) {
 				pr_info("[MVPU][Sec] integrity checked FAIL\n");
