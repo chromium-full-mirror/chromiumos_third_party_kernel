@@ -510,6 +510,70 @@ uint32_t mvpu25_get_avail_hash_id(uint32_t session_id)
 	return hash_id;
 }
 
+static void mvpu25_pool_buf_release(struct kref *ref)
+{
+	struct mvpu_pool_buf *pbuf =
+		container_of(ref, struct mvpu_pool_buf, ref);
+
+	if (!IS_ERR_OR_NULL(pbuf->sgt))
+		dma_buf_unmap_attachment(pbuf->attach, pbuf->sgt,
+					 DMA_BIDIRECTIONAL);
+	if (!IS_ERR_OR_NULL(pbuf->attach))
+		dma_buf_detach(pbuf->dma_buf, pbuf->attach);
+	if (!IS_ERR_OR_NULL(pbuf->dma_buf))
+		dma_buf_put(pbuf->dma_buf);
+	if (pbuf->dma_heap)
+		dma_heap_put(pbuf->dma_heap);
+	kfree(pbuf);
+}
+
+int mvpu25_pin_cmd_pool(void *cmd, u32 session_id, u32 hash_id)
+{
+	struct mvpu_cmd_pool_ref *ref;
+	struct mvpu_pool_buf *pbuf;
+
+	if (!cmd || session_id >= MAX_SAVE_SESSION ||
+	    hash_id >= MAX_SAVE_HASH || !hash_pool[session_id])
+		return -EINVAL;
+
+	pbuf = hash_pool[session_id]->pbuf[hash_id];
+	if (!pbuf || IS_ERR_OR_NULL(pbuf->dma_buf) ||
+	    IS_ERR_OR_NULL(pbuf->sgt))
+		return -EINVAL;
+
+	ref = kzalloc(sizeof(*ref), GFP_KERNEL);
+	if (!ref)
+		return -ENOMEM;
+
+	kref_get(&pbuf->ref);
+	ref->cmd = cmd;
+	ref->pbuf = pbuf;
+	list_add_tail(&ref->node, &hash_pool[session_id]->cmd_refs);
+
+	return 0;
+}
+
+void mvpu25_release_cmd_pools(void *session, void *cmd)
+{
+	struct mvpu_cmd_pool_ref *ref, *tmp;
+	u32 session_id;
+
+	if (!session || !cmd)
+		return;
+
+	session_id = mvpu25_get_saved_session_id(session);
+	if (session_id >= MAX_SAVE_SESSION || !hash_pool[session_id])
+		return;
+
+	list_for_each_entry_safe(ref, tmp, &hash_pool[session_id]->cmd_refs, node) {
+		if (ref->cmd == cmd) {
+			list_del(&ref->node);
+			kref_put(&ref->pbuf->ref, mvpu25_pool_buf_release);
+			kfree(ref);
+		}
+	}
+}
+
 void mvpu25_clear_hash(uint32_t session_id, uint32_t hash_id)
 {
 	struct mvpu_hash_pool *pool;
@@ -526,24 +590,10 @@ void mvpu25_clear_hash(uint32_t session_id, uint32_t hash_id)
 		pool->rp_num[hash_id] = 0;
 		pool->hash_list[hash_id] = 0;
 
-		if (!IS_ERR_OR_NULL(pool->sgt[hash_id]))
-			dma_buf_unmap_attachment(pool->attach[hash_id],
-						 pool->sgt[hash_id],
-						 DMA_BIDIRECTIONAL);
-		pool->sgt[hash_id] = NULL;
-
-		if (!IS_ERR_OR_NULL(pool->attach[hash_id]))
-			dma_buf_detach(pool->hash_dma_buf[hash_id],
-				       pool->attach[hash_id]);
-		pool->attach[hash_id] = NULL;
-
-		if (!IS_ERR_OR_NULL(pool->hash_dma_buf[hash_id]))
-			dma_buf_put(pool->hash_dma_buf[hash_id]);
-		pool->hash_dma_buf[hash_id] = NULL;
-
-		if (pool->dma_heap[hash_id]) {
-			dma_heap_put(pool->dma_heap[hash_id]);
-			pool->dma_heap[hash_id] = NULL;
+		if (pool->pbuf[hash_id]) {
+			kref_put(&pool->pbuf[hash_id]->ref,
+				 mvpu25_pool_buf_release);
+			pool->pbuf[hash_id] = NULL;
 		}
 
 		pool->hash_base_iova[hash_id] = 0;
@@ -588,6 +638,7 @@ void mvpu25_clear_hash(uint32_t session_id, uint32_t hash_id)
 
 void mvpu25_free_all_hash(uint32_t session_id)
 {
+	struct mvpu_cmd_pool_ref *ref, *tmp;
 	uint32_t hash_id = 0;
 
 	if (session_id >= MAX_SAVE_SESSION || !hash_pool[session_id])
@@ -599,6 +650,12 @@ void mvpu25_free_all_hash(uint32_t session_id)
 	for (hash_id = 0; hash_id < MAX_SAVE_HASH; hash_id++) {
 		if (hash_pool[session_id]->hash_list[hash_id] != 0)
 			mvpu25_clear_hash(session_id, hash_id);
+	}
+
+	list_for_each_entry_safe(ref, tmp, &hash_pool[session_id]->cmd_refs, node) {
+		list_del(&ref->node);
+		kref_put(&ref->pbuf->ref, mvpu25_pool_buf_release);
+		kfree(ref);
 	}
 
 	hash_pool[session_id]->hash_oldest = 0;
@@ -622,6 +679,7 @@ int mvpu25_update_hash_pool(void *session,
 	uint32_t buf_ofst = 0;
 	u64 pool_size = 0;
 	uint32_t pool_end_iova = 0;
+	struct mvpu_pool_buf *pbuf;
 	void *p_buf;
 	void *cp_buff;
 	void *buf_kva;
@@ -711,22 +769,26 @@ int mvpu25_update_hash_pool(void *session,
 	memcpy(hash_pool[session_id]->sec_buf_attr[hash_id],
 	       sec_buf_attr, buf_num * sizeof(u32));
 
-	hash_pool[session_id]->dma_heap[hash_id] = dma_heap_find("system");
+	pbuf = kzalloc(sizeof(*pbuf), GFP_KERNEL);
+	if (!pbuf)
+		return -ENOMEM;
+	kref_init(&pbuf->ref);
+	hash_pool[session_id]->pbuf[hash_id] = pbuf;
 
-	if (!hash_pool[session_id]->dma_heap[hash_id]) {
+	pbuf->dma_heap = dma_heap_find("system");
+	if (!pbuf->dma_heap) {
 		pr_info("[MVPU][Sec] heap find fail\n");
 		return -ENODEV;
 	}
 
-	hash_pool[session_id]->hash_dma_buf[hash_id] =
-		dma_heap_buffer_alloc(hash_pool[session_id]->dma_heap[hash_id],
-		hash_pool[session_id]->hash_pool_size[hash_id],
-		O_RDWR | O_CLOEXEC,
-		DMA_HEAP_VALID_HEAP_FLAGS);
-
-	if (IS_ERR(hash_pool[session_id]->hash_dma_buf[hash_id])) {
+	pbuf->dma_buf =
+		dma_heap_buffer_alloc(pbuf->dma_heap,
+				      hash_pool[session_id]->hash_pool_size[hash_id],
+				      O_RDWR | O_CLOEXEC,
+				      DMA_HEAP_VALID_HEAP_FLAGS);
+	if (IS_ERR(pbuf->dma_buf)) {
 		pr_info("[MVPU][Sec] buffer alloc fail\n");
-		return PTR_ERR(hash_pool[session_id]->hash_dma_buf[hash_id]);
+		return PTR_ERR(pbuf->dma_buf);
 	}
 
 	if (g_mvpu_platdata->pdev == NULL) {
@@ -734,27 +796,21 @@ int mvpu25_update_hash_pool(void *session,
 		return -ENODEV;
 	}
 
-	hash_pool[session_id]->attach[hash_id] =
-		dma_buf_attach(hash_pool[session_id]->hash_dma_buf[hash_id],
-		&g_mvpu_platdata->pdev->dev);
-
-	if (IS_ERR(hash_pool[session_id]->attach[hash_id])) {
+	pbuf->attach = dma_buf_attach(pbuf->dma_buf, &g_mvpu_platdata->pdev->dev);
+	if (IS_ERR(pbuf->attach)) {
 		pr_info("[MVPU][Sec] attach fail, return\n");
-		return PTR_ERR(hash_pool[session_id]->attach[hash_id]);
+		return PTR_ERR(pbuf->attach);
 	}
 
-	hash_pool[session_id]->sgt[hash_id] =
-		dma_buf_map_attachment(hash_pool[session_id]->attach[hash_id],
-		DMA_BIDIRECTIONAL);
-
-	if (IS_ERR(hash_pool[session_id]->sgt[hash_id])) {
+	pbuf->sgt = dma_buf_map_attachment(pbuf->attach, DMA_BIDIRECTIONAL);
+	if (IS_ERR(pbuf->sgt)) {
 		pr_info("[MVPU][Sec] map failed, return\n");
-		return PTR_ERR(hash_pool[session_id]->sgt[hash_id]);
+		return PTR_ERR(pbuf->sgt);
 	}
 
 	// get iova
 	hash_pool[session_id]->hash_base_iova[hash_id] =
-		(uint32_t)sg_dma_address(hash_pool[session_id]->sgt[hash_id]->sgl);
+		(uint32_t)sg_dma_address(pbuf->sgt->sgl);
 
 	// mvpu25_update_mpu() computes base + size in the u32 mpu_seg[]
 	if (check_add_overflow(hash_pool[session_id]->hash_base_iova[hash_id],
@@ -774,7 +830,7 @@ int mvpu25_update_hash_pool(void *session,
 	}
 
 	// get *kva
-	ret_dma_buf_vmap = dma_buf_vmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
+	ret_dma_buf_vmap = dma_buf_vmap(pbuf->dma_buf, &sys_map);
 	p_buf = sys_map.vaddr;
 	//hash_pool[session_id]->hash_base_kva[hash_id] = (uint64_t *)p_buf;
 
@@ -787,7 +843,7 @@ int mvpu25_update_hash_pool(void *session,
 		kcalloc(hash_pool[session_id]->buf_num[hash_id], sizeof(uint32_t), GFP_KERNEL);
 
 	//cache sync
-	dma_buf_begin_cpu_access(hash_pool[session_id]->hash_dma_buf[hash_id], DMA_TO_DEVICE);
+	dma_buf_begin_cpu_access(pbuf->dma_buf, DMA_TO_DEVICE);
 
 	if (hash_pool[session_id]->hash_offset[hash_id] != NULL) {
 		buf_size = 0;
@@ -930,10 +986,10 @@ int mvpu25_update_hash_pool(void *session,
 
 	//cache sync
 out_unmap:
-	dma_buf_end_cpu_access(hash_pool[session_id]->hash_dma_buf[hash_id], DMA_TO_DEVICE);
+	dma_buf_end_cpu_access(pbuf->dma_buf, DMA_TO_DEVICE);
 
 	if (p_buf)
-		dma_buf_vunmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
+		dma_buf_vunmap(pbuf->dma_buf, &sys_map);
 
 #ifdef MVPU_SEC_USE_OLDEST_HASH_ID
 	/* only advance once the slot is fully set up */
@@ -1397,6 +1453,7 @@ int mvpu25_replace_mem(uint32_t session_id,
 	u32 cnt = 0;
 
 	// get *kva
+	struct mvpu_pool_buf *pbuf;
 	void *buf_ptr_base;
 	void *buf_ptr;
 	uint32_t target_pool_ofst = 0;
@@ -1420,7 +1477,8 @@ int mvpu25_replace_mem(uint32_t session_id,
 	    !hash_pool[session_id])
 		return -EINVAL;
 
-	if (!hash_pool[session_id]->hash_dma_buf[hash_id] ||
+	pbuf = hash_pool[session_id]->pbuf[hash_id];
+	if (!pbuf || IS_ERR_OR_NULL(pbuf->dma_buf) ||
 	    !hash_pool[session_id]->hash_offset[hash_id])
 		return -EINVAL;
 
@@ -1459,7 +1517,7 @@ int mvpu25_replace_mem(uint32_t session_id,
 	     !rp_buf_new_map || !rp_buf_new_base || !rp_buf_new_offset))
 		return -EINVAL;
 
-	ret_dma_buf_vmap = dma_buf_vmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
+	ret_dma_buf_vmap = dma_buf_vmap(pbuf->dma_buf, &sys_map);
 	buf_ptr_base = sys_map.vaddr;
 
 	if (ret_dma_buf_vmap || !buf_ptr_base) {
@@ -1470,7 +1528,7 @@ int mvpu25_replace_mem(uint32_t session_id,
 	buf_ptr = buf_ptr_base;
 
 	//cache sync
-	dma_buf_begin_cpu_access(hash_pool[session_id]->hash_dma_buf[hash_id], DMA_TO_DEVICE);
+	dma_buf_begin_cpu_access(pbuf->dma_buf, DMA_TO_DEVICE);
 
 	for (cnt = 0; cnt < rp_num; cnt++) {
 		if (rp_buf_new_map[cnt] >= pool_buf_num ||
@@ -1605,10 +1663,10 @@ int mvpu25_replace_mem(uint32_t session_id,
 
 out_unmap:
 	//cache sync
-	dma_buf_end_cpu_access(hash_pool[session_id]->hash_dma_buf[hash_id], DMA_TO_DEVICE);
+	dma_buf_end_cpu_access(pbuf->dma_buf, DMA_TO_DEVICE);
 
 	if (buf_ptr_base)
-		dma_buf_vunmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
+		dma_buf_vunmap(pbuf->dma_buf, &sys_map);
 
 	return ret;
 }
@@ -1668,6 +1726,7 @@ int mvpu25_replace_kerarg(void *session,
 	int cnt = 0;
 
 	// get *kva
+	struct mvpu_pool_buf *pbuf;
 	void *sec_chk_addr_kva;
 	void *pool_ptr_base;
 
@@ -1691,14 +1750,15 @@ int mvpu25_replace_kerarg(void *session,
 	    !hash_pool[session_id])
 		return -EINVAL;
 
-	if (!hash_pool[session_id]->hash_dma_buf[hash_id] ||
+	pbuf = hash_pool[session_id]->pbuf[hash_id];
+	if (!pbuf || IS_ERR_OR_NULL(pbuf->dma_buf) ||
 	    !hash_pool[session_id]->hash_offset[hash_id])
 		return -EINVAL;
 
 	pool_size = hash_pool[session_id]->hash_pool_size[hash_id];
 	pool_buf_num = hash_pool[session_id]->buf_num[hash_id];
 
-	ret_dma_buf_vmap = dma_buf_vmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
+	ret_dma_buf_vmap = dma_buf_vmap(pbuf->dma_buf, &sys_map);
 	pool_ptr_base = sys_map.vaddr;
 
 	if ((ret_dma_buf_vmap != 0) || (!pool_ptr_base)) {
@@ -1707,7 +1767,7 @@ int mvpu25_replace_kerarg(void *session,
 	}
 
 	//cache sync
-	dma_buf_begin_cpu_access(hash_pool[session_id]->hash_dma_buf[hash_id], DMA_TO_DEVICE);
+	dma_buf_begin_cpu_access(pbuf->dma_buf, DMA_TO_DEVICE);
 
 	for (cnt = 0; cnt < kerarg_num; cnt++) {
 		if (kerarg_buf_id[cnt] >= pool_buf_num) {
@@ -1833,10 +1893,10 @@ int mvpu25_replace_kerarg(void *session,
 
 out_unmap:
 	//cache sync
-	dma_buf_end_cpu_access(hash_pool[session_id]->hash_dma_buf[hash_id], DMA_TO_DEVICE);
+	dma_buf_end_cpu_access(pbuf->dma_buf, DMA_TO_DEVICE);
 
 	if (pool_ptr_base)
-		dma_buf_vunmap(hash_pool[session_id]->hash_dma_buf[hash_id], &sys_map);
+		dma_buf_vunmap(pbuf->dma_buf, &sys_map);
 
 	return ret;
 }
@@ -2579,6 +2639,7 @@ int mvpu25_sec_init(struct device *dev)
 		for (hash_id = 0; hash_id < MAX_SAVE_HASH; hash_id++)
 			hash_pool[session_id]->hash_list[hash_id] = 0;
 
+		INIT_LIST_HEAD(&hash_pool[session_id]->cmd_refs);
 		hash_pool[session_id]->hash_oldest = 0;
 	}
 

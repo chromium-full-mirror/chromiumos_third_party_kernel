@@ -107,6 +107,22 @@ int mdw_dev_validation(struct mdw_fpriv *mpriv, uint32_t dtype,
 	return ret;
 }
 
+void mdw_dev_cmd_delete(struct mdw_fpriv *mpriv, struct mdw_cmd *cmd)
+{
+	struct mdw_device *mdev = mpriv->mdev;
+	struct apusys_cmd_valid_handle v_hnd = {
+		.session = mpriv,
+		.cmd = cmd,
+	};
+	u32 i;
+
+	for (i = 0; i < MDW_DEV_MAX; i++) {
+		if (mdev->adevs[i])
+			mdev->adevs[i]->send_cmd(APUSYS_CMD_DELETE, &v_hnd,
+						 mdev->adevs[i]);
+	}
+}
+
 int apusys_register_device(struct apusys_device *adev)
 {
 	uint32_t type = 0;

@@ -7,6 +7,8 @@
 #include <linux/dma-heap.h>
 #include <uapi/linux/dma-heap.h>
 #include <linux/dma-direction.h>
+#include <linux/kref.h>
+#include <linux/list.h>
 #include <linux/scatterlist.h>
 
 #ifndef MVPU_SECURITY
@@ -95,16 +97,28 @@ static uint32_t sess_oldest;
 // HASH
 static struct mvpu_hash_pool *hash_pool[MAX_SAVE_SESSION];
 
+struct mvpu_pool_buf {
+	struct kref ref;
+	struct dma_heap *dma_heap;
+	struct dma_buf *dma_buf;
+	struct dma_buf_attachment *attach;
+	struct sg_table *sgt;
+};
+
+struct mvpu_cmd_pool_ref {
+	struct list_head node;
+	void *cmd;
+	struct mvpu_pool_buf *pbuf;
+};
+
 struct mvpu_hash_pool {
 	uint32_t buf_num[MAX_SAVE_HASH];
 	uint32_t rp_num[MAX_SAVE_HASH];
 	uint32_t hash_list[MAX_SAVE_HASH];
 	uint32_t hash_oldest;
 
-	struct dma_heap *dma_heap[MAX_SAVE_HASH];
-	struct dma_buf *hash_dma_buf[MAX_SAVE_HASH];
-	struct dma_buf_attachment *attach[MAX_SAVE_HASH];
-	struct sg_table *sgt[MAX_SAVE_HASH];
+	struct mvpu_pool_buf *pbuf[MAX_SAVE_HASH];
+	struct list_head cmd_refs;
 
 	uint32_t hash_base_iova[MAX_SAVE_HASH];
 	uint64_t hash_base_kva[MAX_SAVE_HASH];
@@ -203,6 +217,8 @@ uint32_t mvpu25_get_avail_hash_id(uint32_t session_id);
 
 void mvpu25_clear_hash(uint32_t session_id, uint32_t hash_id);
 void mvpu25_free_all_hash(uint32_t session_id);
+int mvpu25_pin_cmd_pool(void *cmd, u32 session_id, u32 hash_id);
+void mvpu25_release_cmd_pools(void *session, void *cmd);
 
 int mvpu25_update_hash_pool(void *session,
 							bool algo_in_img,

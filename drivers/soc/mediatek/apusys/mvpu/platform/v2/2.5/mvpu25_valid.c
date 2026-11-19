@@ -1198,6 +1198,10 @@ TRIGGER_SETTING:
 		}
 	}
 
+	ret = mvpu25_pin_cmd_pool(cmd_hnd->cmd, session_id, hash_id);
+	if (ret)
+		goto err_clear_hash;
+
 	goto END_WITH_MUTEX;
 
 err_clear_hash:

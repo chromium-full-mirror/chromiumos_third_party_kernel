@@ -509,6 +509,7 @@ void mdw_dev_session_create(struct mdw_fpriv *mpriv);
 void mdw_dev_session_delete(struct mdw_fpriv *mpriv);
 int mdw_dev_validation(struct mdw_fpriv *mpriv, uint32_t dtype,
 	struct mdw_cmd *cmd, struct apusys_cmdbuf *cbs, uint32_t num);
+void mdw_dev_cmd_delete(struct mdw_fpriv *mpriv, struct mdw_cmd *cmd);
 
 uint64_t mdw_fence_ctx_alloc(struct mdw_device *mdev);
 void mdw_fence_ctx_free(struct mdw_device *mdev, uint64_t ctx);

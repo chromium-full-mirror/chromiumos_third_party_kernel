@@ -44,6 +44,19 @@ int mvpu25_handler_lite(int type, void *hnd, struct apusys_device *dev)
 	case APUSYS_CMD_VALIDATE:
 		ret = mvpu25_validation(hnd);
 		break;
+	case APUSYS_CMD_DELETE: {
+		struct apusys_cmd_valid_handle *cmd_hnd = hnd;
+
+		if (!cmd_hnd->session || !cmd_hnd->cmd) {
+			ret = -EINVAL;
+		} else {
+			mutex_lock(&mvpu25_pool_lock);
+			mvpu25_release_cmd_pools(cmd_hnd->session, cmd_hnd->cmd);
+			mutex_unlock(&mvpu25_pool_lock);
+			ret = 0;
+		}
+		break;
+	}
 	case APUSYS_CMD_SESSION_CREATE:
 		mvpu25_set_sec_log_lvl(mvpu_drv_loglv);
 		ret = 0;

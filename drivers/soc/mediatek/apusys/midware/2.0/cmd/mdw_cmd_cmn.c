@@ -80,6 +80,8 @@ void mdw_cmd_put_cmdbufs(struct mdw_fpriv *mpriv, struct mdw_cmd *c)
 		}
 	}
 
+	mdw_dev_cmd_delete(mpriv, c);
+
 	mdw_mem_pool_free(c->cmdbufs);
 	c->cmdbufs = NULL;
 
