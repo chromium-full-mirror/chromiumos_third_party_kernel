@@ -2,6 +2,7 @@
 
 config MTK_APUSYS_SUPPORT
 	tristate "MediaTek APUSYS driver"
+	depends on THERMAL
 	select REGMAP
 	select MAILBOX
 	select MTK_APU_MBOX

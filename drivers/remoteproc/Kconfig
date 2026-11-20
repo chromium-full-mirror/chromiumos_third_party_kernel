@@ -57,6 +57,7 @@ config INGENIC_VPU_RPROC
 config MTK_APU_RPROC
 	tristate "MediaTek APU remoteproc support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on THERMAL
 	select MAILBOX
 	select MTK_APU_MBOX
 	select MTK_APUSYS_SUPPORT
