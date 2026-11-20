@@ -411,6 +411,79 @@ static inline void set_cmbst_cfg(u32 *tbl, u16 index, u16 stride)
 		tbl[index] = aie_cmb_stride(tbl[index], stride);
 }
 
+static int aie_calc_output_height(u32 width, u32 crop_width,
+				  u32 crop_height, u16 *output_height)
+{
+	u64 height;
+	u32 level_width;
+	u64 level_height;
+	int i;
+
+	if (!width || width > 0x7ff || !crop_width || !crop_height)
+		return -EINVAL;
+
+	height = (u64)width * crop_height / crop_width;
+	if (!height || height > 0x7ff)
+		return -EINVAL;
+
+	level_width = width;
+	level_height = height;
+	for (i = 0; i < PYM_NUM; i++) {
+		if (!level_width || !level_height)
+			return -EINVAL;
+
+		if (i + 1 < PYM_NUM) {
+			level_width >>= 1;
+			level_height >>= 1;
+		}
+	}
+
+	*output_height = height;
+	return 0;
+}
+
+static int aie_validate_dma_access(struct mtk_aie_dev *fd,
+				   const char *engine, u32 extent,
+				   u32 stride_cfg, dma_addr_t address,
+				   const struct imem_buf_info *allocation,
+				   u32 buffer_size)
+{
+	/* X/Y extents are stored as size - 1; the stride is in the high half. */
+	u32 line_bytes = (extent & 0xffff) + 1;
+	u32 rows = (extent >> 16) + 1;
+	u32 stride = stride_cfg >> 16;
+	u64 required_size;
+	dma_addr_t offset;
+
+	if (!stride || stride < line_bytes) {
+		dev_err(fd->dev, "%s: invalid line size %u (stride %u)\n",
+			engine, line_bytes, stride);
+		return -EINVAL;
+	}
+
+	/* Conservatively account for the full pitch of every row. */
+	required_size = (u64)rows * stride;
+	if (required_size > buffer_size) {
+		dev_err(fd->dev, "%s: DMA extent %llu exceeds buffer size %u\n",
+			engine, (unsigned long long)required_size, buffer_size);
+		return -EINVAL;
+	}
+
+	if (address < allocation->pa)
+		goto invalid_address;
+
+	offset = address - allocation->pa;
+	if (offset > allocation->size ||
+	    buffer_size > allocation->size - offset)
+		goto invalid_address;
+
+	return 0;
+
+invalid_address:
+	dev_err(fd->dev, "%s: DMA buffer is outside its allocation\n", engine);
+	return -EINVAL;
+}
+
 static int aie_imem_alloc(struct mtk_aie_dev *fd, u32 size,
 			  struct imem_buf_info *bufinfo)
 {
@@ -2050,6 +2123,8 @@ static int aie_config_y2r(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg,
 	u16 sr_crp_w = 0;
 	u16 sr_crp_h = 0;
 	u16 y1_stride = 0;
+	int i = 0;
+	int ret = 0;
 
 	if (!aie_cfg->en_roi) {
 		img_off = 0;
@@ -2108,7 +2183,10 @@ static int aie_config_y2r(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg,
 		pym0_out_w = ATTR_MODE_PYRAMID_WIDTH;
 	}
 
-	pym0_out_h = pym0_out_w * sr_crp_h / sr_crp_w;
+	ret = aie_calc_output_height(pym0_out_w, sr_crp_w, sr_crp_h,
+				     &pym0_out_h);
+	if (ret)
+		return ret;
 
 	if (pym0_out_w != 0) {
 		xmag_0 = 512 * sr_crp_w / pym0_out_w;
@@ -2277,6 +2355,17 @@ static int aie_config_y2r(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg,
 	yuv2rgb_cfg[Y2R_OUT_1] = (u32)fd->base_para->rs_pym_rst_pa[0][1];
 	yuv2rgb_cfg[Y2R_OUT_2] = (u32)fd->base_para->rs_pym_rst_pa[0][2];
 
+	for (i = 0; i < COLOR_NUM; i++) {
+		ret = aie_validate_dma_access(fd, "Y2R output",
+					      yuv2rgb_cfg[Y2R_OUT_X_Y_SIZE0 + 2 * i],
+					      yuv2rgb_cfg[Y2R_OUT_STRIDE0_BUS_SIZE0 + 2 * i],
+					      fd->base_para->rs_pym_rst_pa[0][i],
+					      &fd->rs_output_hw,
+					      fd->rs_pym_out_size[0]);
+		if (ret)
+			return ret;
+	}
+
 	yuv2rgb_cfg[Y2R_X_Y_MAG] = (xmag_0 & 0x3FFF) |
 				   ((ymag_0 << 16) & 0x3FFF0000);
 
@@ -2315,6 +2404,8 @@ static int aie_config_rs(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 	u16 sr_crp_w = 0;
 	u16 sr_crp_h = 0;
 	int i = 0;
+	int j = 0;
+	int ret = 0;
 
 	if (aie_cfg->sel_mode == FDMODE) {
 		sr_crp_w = fd->base_para->crop_width;
@@ -2330,7 +2421,10 @@ static int aie_config_rs(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 	pym_out_w[1] = pym_out_w[0] >> 1;
 	pym_out_w[2] = pym_out_w[1] >> 1;
 
-	pym_out_h[0] = pym_out_w[0] * sr_crp_h / sr_crp_w;
+	ret = aie_calc_output_height(pym_out_w[0], sr_crp_w, sr_crp_h,
+				     &pym_out_h[0]);
+	if (ret)
+		return ret;
 	pym_out_h[1] = pym_out_h[0] >> 1;
 	pym_out_h[2] = pym_out_h[1] >> 1;
 
@@ -2365,6 +2459,16 @@ static int aie_config_rs(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 		set_cmb_cfg(rs_tbl[i], RS_IN_STRIDE0, pym_out_w[i]);
 		set_cmb_cfg(rs_tbl[i], RS_IN_STRIDE1, pym_out_w[i]);
 		set_cmb_cfg(rs_tbl[i], RS_IN_STRIDE2, pym_out_w[i]);
+		for (j = 0; j < COLOR_NUM; j++) {
+			ret = aie_validate_dma_access(fd, "RS input",
+						      rs_tbl[i][RS_IN_X_Y_SIZE0 + 2 * j],
+						      rs_tbl[i][RS_IN_STRIDE0 + 2 * j],
+						      fd->base_para->rs_pym_rst_pa[i][j],
+						      &fd->rs_output_hw,
+						      fd->rs_pym_out_size[i]);
+			if (ret)
+				return ret;
+		}
 		rs_tbl[i][RS_OUT_X_Y_SIZE0] = aie_cmb_u16(pym_out_w[i + 1] - 1,
 							  pym_out_h[i + 1] - 1
 						);
@@ -2383,6 +2487,17 @@ static int aie_config_rs(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 		set_cmb_cfg(rs_tbl[i], RS_OUT_STRIDE0, round_w);
 		set_cmb_cfg(rs_tbl[i], RS_OUT_STRIDE1, round_w);
 		set_cmb_cfg(rs_tbl[i], RS_OUT_STRIDE2, round_w);
+
+		for (j = 0; j < COLOR_NUM; j++) {
+			ret = aie_validate_dma_access(fd, "RS output",
+						      rs_tbl[i][RS_OUT_X_Y_SIZE0 + 2 * j],
+						      rs_tbl[i][RS_OUT_STRIDE0 + 2 * j],
+						      fd->base_para->rs_pym_rst_pa[i + 1][j],
+						      &fd->rs_output_hw,
+						      fd->rs_pym_out_size[i + 1]);
+			if (ret)
+				return ret;
+		}
 
 		xmag_0 = 512 * pym_out_w[i] / pym_out_w[i + 1];
 		ymag_0 = xmag_0;
@@ -2425,6 +2540,7 @@ static int aie_config_network(struct mtk_aie_dev *fd,
 	struct aie_static_info *pstv = &fd->st_info;
 	u32 cal_x = 0;
 	u32 cal_y = 0;
+	int ret = 0;
 
 	if (aie_cfg->sel_mode == FDMODE) {
 		sr_crp_w = fd->base_para->crop_width;
@@ -2435,7 +2551,10 @@ static int aie_config_network(struct mtk_aie_dev *fd,
 	}
 
 	pyramid0_out_w = fd->base_para->pyramid_width;
-	pyramid0_out_h = pyramid0_out_w * sr_crp_h / sr_crp_w;
+	ret = aie_calc_output_height(pyramid0_out_w, sr_crp_w, sr_crp_h,
+				     &pyramid0_out_h);
+	if (ret)
+		return ret;
 
 	pyramid1_out_h = pyramid0_out_h / 2;
 	pyramid2_out_h = pyramid1_out_h / 2;
@@ -2628,9 +2747,28 @@ static int aie_config_network(struct mtk_aie_dev *fd,
 
 		/* OUT_FM_BASE_ADR */
 		for (j = 0; j < OUTPUT_WDMA_WRA_NUM; j++) {
-			if (fd_wdma_en[i][j])
+			if (fd_wdma_en[i][j]) {
+				struct imem_buf_info *allocation = &fd->fd_dma_hw;
+				dma_addr_t address =
+					fd->dma_para->fd_out_hw_pa[i][j];
+				u32 extent = fd_cur_cfg[FD_OUT_X_Y_SIZE0 + 2 * j];
+				u32 stride_cfg =
+					fd_cur_cfg[FD_OUT_STRIDE0_BUS_SIZE0 + 2 * j];
+				u32 buffer_size =
+					pstv->inf_elm[i].fd_wdma_size[j];
+
 				fd_cur_cfg[FD_OUT_0 + j] =
-					(u32)(fd->dma_para->fd_out_hw_pa[i][j]);
+					(u32)address;
+				if ((i == RPN0_LOOP_NUM || i == RPN1_LOOP_NUM ||
+				     i == RPN2_LOOP_NUM) && j == 0)
+					allocation = &fd->fd_dma_result_hw;
+
+				ret = aie_validate_dma_access(fd, "FD network output",
+							      extent, stride_cfg, address,
+							      allocation, buffer_size);
+				if (ret)
+					return ret;
+			}
 		}
 
 		/* KERNEL_BASE_ADR */
@@ -2662,6 +2800,7 @@ static int aie_config_attr_network(struct mtk_aie_dev *fd,
 	u8 uloop = 0, uch = 0, uidx = 0;
 	u16 pyramid0_out_w = 0, pyramid0_out_h = 0;
 	int fd_conv_ht = 0;
+	int ret = 0;
 	u16 sr_crp_w = 0;
 	u16 sr_crp_h = 0;
 
@@ -2669,7 +2808,10 @@ static int aie_config_attr_network(struct mtk_aie_dev *fd,
 	sr_crp_h = fd->attr_para->crop_height[fd->attr_para->w_idx];
 
 	pyramid0_out_w = ATTR_MODE_PYRAMID_WIDTH;
-	pyramid0_out_h = pyramid0_out_w * sr_crp_h / sr_crp_w;
+	ret = aie_calc_output_height(pyramid0_out_w, sr_crp_w, sr_crp_h,
+				     &pyramid0_out_h);
+	if (ret)
+		return ret;
 
 	fd_cfg = fd->base_para->attr_fd_cfg_va[fd->attr_para->w_idx];
 
@@ -2752,31 +2894,52 @@ static int aie_config_attr_network(struct mtk_aie_dev *fd,
 		/* OUT_FM_BASE_ADR */
 		for (j = 0; j < OUTPUT_WDMA_WRA_NUM; j++) {
 			if (attr_wdma_en[i][j]) {
+				struct imem_buf_info *allocation =
+					&fd->fd_attr_dma_hw;
+				dma_addr_t address;
+				u32 extent =
+					fd_cur_cfg[FD_OUT_X_Y_SIZE0 + 2 * j];
+				u32 stride_cfg =
+					fd_cur_cfg[FD_OUT_STRIDE0_BUS_SIZE0 + 2 * j];
+				u32 buffer_size = attr_wdma_size[i][j];
+
 				uidx = fd->attr_para->w_idx;
-				if (i == AGE_OUT_RGS && j == 0)
+				if (i == AGE_OUT_RGS && j == 0) {
+					address = fd->dma_para->age_out_hw_pa[uidx];
 					fd_cur_cfg[FD_OUT_0 + j] =
-						(u32)(fd->dma_para->age_out_hw_pa
-							      [uidx]);
-				else if (i == GENDER_OUT_RGS && j == 0)
+						(u32)address;
+					allocation = &fd->fd_dma_result_hw;
+					buffer_size = ATTR_OUT_SIZE;
+				} else if (i == GENDER_OUT_RGS && j == 0) {
+					address = fd->dma_para->gender_out_hw_pa[uidx];
 					fd_cur_cfg[FD_OUT_0 + j] =
-						(u32)(fd->dma_para
-							      ->gender_out_hw_pa
-								      [uidx]);
-				else if (i == INDIAN_OUT_RGS && j == 0)
+						(u32)address;
+					allocation = &fd->fd_dma_result_hw;
+					buffer_size = ATTR_OUT_SIZE;
+				} else if (i == INDIAN_OUT_RGS && j == 0) {
+					address = fd->dma_para->is_indian_out_hw_pa[uidx];
 					fd_cur_cfg[FD_OUT_0 + j] =
-						(u32)(fd->dma_para
-							      ->is_indian_out_hw_pa
-								      [uidx]);
-				else if (i == RACE_OUT_RGS && j == 0)
+						(u32)address;
+					allocation = &fd->fd_dma_result_hw;
+					buffer_size = ATTR_OUT_SIZE;
+				} else if (i == RACE_OUT_RGS && j == 0) {
+					address = fd->dma_para->race_out_hw_pa[uidx];
 					fd_cur_cfg[FD_OUT_0 + j] =
-						(u32)(fd->dma_para
-							      ->race_out_hw_pa
-								      [uidx]);
-				else
+						(u32)address;
+					allocation = &fd->fd_dma_result_hw;
+					buffer_size = ATTR_OUT_SIZE;
+				} else {
+					address = fd->dma_para->attr_out_hw_pa[i][j];
 					fd_cur_cfg[FD_OUT_0 + j] =
-						(u32)(fd->dma_para
-							      ->attr_out_hw_pa
-								      [i][j]);
+						(u32)address;
+				}
+
+				ret = aie_validate_dma_access(fd,
+							      "attribute network output",
+							      extent, stride_cfg, address,
+							      allocation, buffer_size);
+				if (ret)
+					return ret;
 			}
 		}
 
