@@ -1077,12 +1077,22 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 			dev_err(dev, "failed to start pipeline:%d\n", ret);
 			goto fail_unlock;
 		}
+		/* Links are frozen once the pipeline is started, re-check under lock */
+		if (!node->enabled) {
+			dev_err(dev, "Node:%d is not enabled\n", node->id);
+			ret = -ENOLINK;
+			goto fail_stop_pipeline;
+		}
 		mtk_cam_dev_init_stream(cam);
 		ret = mtk_isp_hw_init(cam);
 		if (ret) {
 			dev_err(dev, "failed to init HW:%d\n", ret);
 			goto fail_stop_pipeline;
 		}
+	} else if (!node->enabled) {
+		dev_err(dev, "Node:%d is not enabled\n", node->id);
+		ret = -ENOLINK;
+		goto fail_unlock;
 	}
 
 	/*
@@ -1137,7 +1147,7 @@ static void mtk_cam_vb2_stop_streaming(struct vb2_queue *vq)
 	dev_dbg(dev, "%s node:%d count info:%d\n", __func__, node->id,
 		cam->stream_count);
 	/* Check the first node to stream-off & disable DMA */
-	if (cam->stream_count == cam->enabled_count) {
+	if (cam->streaming) {
 		v4l2_subdev_call(&cam->subdev, video, s_stream, 0);
 		cam->enabled_dmas = 0;
 	}
