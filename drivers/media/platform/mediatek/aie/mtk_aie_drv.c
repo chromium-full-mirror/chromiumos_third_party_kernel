@@ -533,6 +533,10 @@ static void aie_imem_free(struct mtk_aie_dev *fd, struct imem_buf_info *bufinfo)
 				  bufinfo->va,
 				  bufinfo->pa
 		);
+
+	bufinfo->va = NULL;
+	bufinfo->pa = 0;
+	bufinfo->size = 0;
 }
 
 static void aie_init_table(struct mtk_aie_dev *fd, u16 pym_width,
