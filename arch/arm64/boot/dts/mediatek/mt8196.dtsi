@@ -2341,8 +2341,8 @@
 			interrupt-names = "host","wakeup";
 			phys = <&u2port0 PHY_TYPE_USB2>,
 			       <&u3port0 PHY_TYPE_USB3>;
-			#address-cells = <2>;
-			#size-cells = <2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			clocks = <&vlp_cksys_clk CLK_VLP_CK_USB_TOP_SEL>,
 				 <&vlp_cksys_clk CLK_VLP_CK_USB_XHCI_SEL>,
 				 <&cksys_clk CLK_CK_USB_FMCNT_P1_SEL>;
@@ -2362,6 +2362,8 @@
 					      <&pio 276 IRQ_TYPE_LEVEL_LOW>;
 			interrupt-names = "host","wakeup";
 			phys = <&u2port1 PHY_TYPE_USB2>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			clocks = <&cksys_clk CLK_CK_USB_TOP_1P_SEL>,
 				 <&cksys_clk CLK_CK_USB_XHCI_1P_SEL>,
 				 <&cksys_clk CLK_CK_USB_FMCNT_P1_SEL>;
