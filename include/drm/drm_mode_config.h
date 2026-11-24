@@ -345,6 +345,7 @@ struct drm_mode_config_funcs {
  * @max_width: maximum fb pixel width on this device
  * @max_height: maximum fb pixel height on this device
  * @funcs: core driver provided mode setting functions
+ * @poll_initialized: track whether output_poll_work was initialized
  * @poll_enabled: track polling support for this device
  * @poll_running: track polling status for this device
  * @delayed_event: track delayed poll uevent deliver for this device
@@ -543,10 +544,19 @@ struct drm_mode_config {
 	const struct drm_mode_config_funcs *funcs;
 
 	/* output poll support */
+	bool poll_initialized;
 	bool poll_enabled;
 	bool poll_running;
 	bool delayed_event;
 	struct delayed_work output_poll_work;
+
+	/**
+	 * @poll_work_lock:
+	 *
+	 * Spinlock protecting @output_poll_work scheduling and @poll_enabled /
+	 * @poll_running state transitions.
+	 */
+	spinlock_t poll_work_lock;
 
 	/**
 	 * @blob_lock:
