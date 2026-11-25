@@ -2572,11 +2572,18 @@ static void mtk_dp_bridge_atomic_enable(struct drm_bridge *bridge,
 		return;
 	}
 
+	connector_state =
+		drm_atomic_get_old_connector_state(old_state->base.state, mtk_dp->conn);
+	if (!connector_state) {
+		drm_err(mtk_dp->drm_dev,
+			"Can't enable bridge as connector state is missing\n");
+		return;
+	}
+
 	/* power on aux */
 	mtk_dp_update_bits(mtk_dp, MTK_DP_TOP_PWR_STATE,
 			   DP_PWR_STATE_BANDGAP_TPLL_LANE,
 			   DP_PWR_STATE_MASK);
-	connector_state = drm_atomic_get_connector_state(old_state->base.state, mtk_dp->conn);
 
 	mtk_dp_aux_panel_poweron(mtk_dp, true);
 
