@@ -643,11 +643,14 @@ static int mtk_crtc_flush_cmdq(struct mtk_crtc *mtk_crtc)
 
 	ret = mbox_flush(mtk_crtc->cmdq_client.chan, 2000);
 	if (!wait_for_completion_timeout(&mtk_crtc->cmdq_handle.done,
-					 msecs_to_jiffies(500)))
+					 msecs_to_jiffies(500))) {
 		DRM_WARN("CRTC %d: CMDQ callback timeout\n",
 			 drm_crtc_index(&mtk_crtc->base));
+		return ret ?: -ETIMEDOUT;
+	}
 
-	return ret;
+	/* The packet has completed, so it can be reused even if the flush failed */
+	return 0;
 }
 #endif
 
@@ -879,9 +882,10 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 				   struct drm_framebuffer *old_fb)
 {
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
-	struct cmdq_client cmdq_client;
-	struct cmdq_pkt *cmdq_handle;
+	struct mbox_chan *chan = NULL;
+	struct cmdq_pkt *cmdq_handle = NULL;
 	bool pkt_aborted = false;
+	int ret;
 #endif
 	struct drm_crtc *crtc = &mtk_crtc->base;
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
@@ -892,10 +896,53 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 	mutex_lock(&mtk_crtc->hw_lock);
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	/*
+	 * Get a writable packet before touching any pending state, or drop the update and
+	 * keep the planes dirty for the next one.
+	 */
 	if (mtk_crtc->cmdq_client.chan) {
-		if (!mtk_crtc_flush_cmdq(mtk_crtc))
-			pkt_aborted = !mtk_crtc->sec_on && mtk_crtc->cmdq_vblank_cnt > 0;
+		ret = mtk_crtc_flush_cmdq(mtk_crtc);
+		if (ret) {
+			DRM_ERROR("mtk_crtc %d flush mbox failed: %d\n", drm_crtc_index(crtc), ret);
+			goto update_config_err;
+		}
+		pkt_aborted = !mtk_crtc->sec_on && mtk_crtc->cmdq_vblank_cnt > 0;
 		mtk_crtc->cmdq_vblank_cnt = 0;
+	}
+
+	if (mtk_crtc->sec_on) {
+		struct cmdq_pkt *old_sec_handle;
+
+		old_sec_handle = mtk_crtc->sec_cmdq_handle;
+		mtk_crtc->sec_cmdq_handle = NULL;
+		if (old_sec_handle)
+			cmdq_pkt_put(old_sec_handle);
+
+		cmdq_handle = cmdq_pkt_create(&mtk_crtc->sec_cmdq_client,
+					      PAGE_SIZE);
+		if (IS_ERR(cmdq_handle)) {
+			DRM_ERROR("mtk_crtc %d failed to create secure cmdq packet\n",
+				  drm_crtc_index(&mtk_crtc->base));
+			goto update_config_err;
+		}
+		cmdq_handle->managed = true;
+		init_completion(&cmdq_handle->done);
+
+		if (cmdq_sec_pkt_alloc_sec_data(cmdq_handle) < 0) {
+			DRM_ERROR("mtk_crtc %d failed to create secure cmdq packet data\n",
+				  drm_crtc_index(&mtk_crtc->base));
+			cmdq_pkt_put(cmdq_handle);
+			goto update_config_err;
+		}
+
+		mtk_crtc->sec_cmdq_handle = cmdq_handle;
+		chan = mtk_crtc->sec_cmdq_client.chan;
+	} else if (mtk_crtc->cmdq_client.chan) {
+		mtk_crtc->cmdq_handle.cmd_buf_size = 0;
+		reinit_completion(&mtk_crtc->cmdq_handle.done);
+
+		cmdq_handle = &mtk_crtc->cmdq_handle;
+		chan = mtk_crtc->cmdq_client.chan;
 	}
 #endif
 
@@ -945,45 +992,7 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 		mtk_mutex_release(mtk_crtc->mutex);
 	}
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
-	if (mtk_crtc->sec_on) {
-		struct cmdq_pkt *old_sec_handle;
-
-		old_sec_handle = mtk_crtc->sec_cmdq_handle;
-		mtk_crtc->sec_cmdq_handle = NULL;
-		if (old_sec_handle)
-			cmdq_pkt_put(old_sec_handle);
-
-		cmdq_handle = cmdq_pkt_create(&mtk_crtc->sec_cmdq_client,
-					      PAGE_SIZE);
-		if (IS_ERR(cmdq_handle)) {
-			DRM_ERROR("mtk_crtc %d failed to create secure cmdq packet\n",
-				  drm_crtc_index(&mtk_crtc->base));
-			goto update_config_err;
-		}
-		cmdq_handle->managed = true;
-		init_completion(&cmdq_handle->done);
-
-		if (cmdq_sec_pkt_alloc_sec_data(cmdq_handle) < 0) {
-			DRM_ERROR("mtk_crtc %d failed to create secure cmdq packet data\n",
-				  drm_crtc_index(&mtk_crtc->base));
-			cmdq_pkt_put(cmdq_handle);
-			goto update_config_err;
-		}
-
-		mtk_crtc->sec_cmdq_handle = cmdq_handle;
-		cmdq_client = mtk_crtc->sec_cmdq_client;
-	} else if (mtk_crtc->cmdq_client.chan) {
-		mtk_crtc->cmdq_handle.cmd_buf_size = 0;
-		reinit_completion(&mtk_crtc->cmdq_handle.done);
-
-		cmdq_client = mtk_crtc->cmdq_client;
-		cmdq_handle = &mtk_crtc->cmdq_handle;
-	} else {
-		cmdq_client.chan = NULL;
-		cmdq_handle = NULL;
-	}
-
-	if (cmdq_client.chan && cmdq_handle) {
+	if (chan) {
 		if (!pkt_aborted)
 			cmdq_pkt_clear_event(cmdq_handle, mtk_crtc->cmdq_event);
 		cmdq_pkt_wfe(cmdq_handle, mtk_crtc->cmdq_event, false);
@@ -991,7 +1000,7 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 		if (mtk_crtc->sec_on)
 			cmdq_sec_insert_backup_cookie(cmdq_handle);
 		cmdq_pkt_finalize(cmdq_handle);
-		dma_sync_single_for_device(cmdq_client.chan->mbox->dev,
+		dma_sync_single_for_device(chan->mbox->dev,
 					   cmdq_handle->pa_base,
 					   cmdq_handle->cmd_buf_size,
 					   DMA_TO_DEVICE);
@@ -1012,7 +1021,7 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 		if (cmdq_handle->managed)
 			cmdq_pkt_get(cmdq_handle);
 
-		if (mbox_send_message(cmdq_client.chan, cmdq_handle) < 0) {
+		if (mbox_send_message(chan, cmdq_handle) < 0) {
 			spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 			mtk_crtc->last_pkt = NULL;
 			spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
@@ -1026,7 +1035,7 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 			}
 			goto update_config_out;
 		}
-		mbox_client_txdone(cmdq_client.chan, 0);
+		mbox_client_txdone(chan, 0);
 		goto update_config_out;
 	}
 
@@ -1034,11 +1043,28 @@ update_config_err:
 #endif
 	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 	mtk_crtc->config_updating = false;
+	/* Still send the event of a dropped update, or its commit stalls */
+	if (needs_vblank)
+		mtk_crtc->pending_needs_vblank = true;
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	/* No packet carries this update, so no earlier one may complete it. */
 	mtk_crtc->last_pkt = NULL;
+	mtk_crtc->cmdq_vblank_cnt = 0;
 #endif
 	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	/*
+	 * A dropped update keeps old_fb, which the OVL still scans out, for a
+	 * later packet to release.
+	 */
+	if (old_fb && mtk_crtc->cmdq_client.chan) {
+		drm_framebuffer_get(old_fb);
+		drm_flip_work_queue(&mtk_crtc->fb_put_work, old_fb);
+		mtk_crtc->pending_fb_put = true;
+		old_fb = NULL;
+	}
+#endif
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 update_config_out:
