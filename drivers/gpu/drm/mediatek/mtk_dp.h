@@ -95,6 +95,11 @@ struct mtk_dp {
 	struct device *codec_dev;
 	/* protect the plugged_cb as it's used in both bridge ops and audio */
 	struct mutex update_plugged_status_lock;
+	/*
+	 * Serializes all HDCP state and TEE client access between hdcp_work,
+	 * prop_work, the bridge ops and the HPD IRQ thread.
+	 */
+	struct mutex hdcp_mutex;
 };
 
 u64 mtk_dp_get_system_time(void);
