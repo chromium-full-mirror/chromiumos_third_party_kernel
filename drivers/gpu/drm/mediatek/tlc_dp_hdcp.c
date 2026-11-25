@@ -119,7 +119,6 @@ int tee_add_device(struct mtk_hdcp_info *hdcp_info, u32 version)
 
 	dp_tee_priv = kzalloc(sizeof(*dp_tee_priv), GFP_KERNEL);
 	if (!dp_tee_priv) {
-		kfree(dp_tee_priv);
 		TLCERR("%s: tee_alloc_memory failed\n", __func__);
 		return -ENOMEM;
 	}
@@ -128,13 +127,12 @@ int tee_add_device(struct mtk_hdcp_info *hdcp_info, u32 version)
 	/* Open context with TEE driver */
 	dp_tee_priv->ctx = tee_client_open_context(NULL, dp_tee_match, NULL, NULL);
 	if (IS_ERR(dp_tee_priv->ctx)) {
-		if (PTR_ERR(dp_tee_priv->ctx) == -ENOENT) {
-			kfree(dp_tee_priv);
-			return -EPROBE_DEFER;
-		}
-		kfree(dp_tee_priv);
-		TLCERR("%s: tee_client_open_context failed\n", __func__);
-		return PTR_ERR(dp_tee_priv->ctx);
+		rc = PTR_ERR(dp_tee_priv->ctx);
+		if (rc == -ENOENT)
+			rc = -EPROBE_DEFER;
+		else
+			TLCERR("%s: tee_client_open_context failed\n", __func__);
+		goto out_free_priv;
 	}
 
 	/* Open a session with dp TA */
@@ -145,10 +143,9 @@ int tee_add_device(struct mtk_hdcp_info *hdcp_info, u32 version)
 
 	rc = tee_client_open_session(dp_tee_priv->ctx, &sess_arg, NULL);
 	if (rc < 0 || sess_arg.ret != 0) {
-		kfree(dp_tee_priv);
 		TLCERR("tee_client_open_session failed, err=%x\n", sess_arg.ret);
 		rc = -EINVAL;
-		goto out_tee_session;
+		goto out_close_context;
 	}
 	dp_tee_priv->session = sess_arg.session;
 
@@ -156,10 +153,9 @@ int tee_add_device(struct mtk_hdcp_info *hdcp_info, u32 version)
 	dp_tee_priv->shm = tee_shm_alloc_kernel_buf(dp_tee_priv->ctx, MAX_COMMAND_SIZE
 	 + MAX_RESPONSE_SIZE);
 	if (IS_ERR(dp_tee_priv->shm)) {
-		kfree(dp_tee_priv);
 		TLCERR("%s: tee_shm_alloc_kernel_buf failed\n", __func__);
 		rc = -ENOMEM;
-		goto out_shm_alloc;
+		goto out_close_session;
 	}
 	TLCINFO("Register 8k share memory successfully, (%p)",
 		dp_tee_priv->shm->kaddr);
@@ -182,10 +178,12 @@ int tee_add_device(struct mtk_hdcp_info *hdcp_info, u32 version)
 
 	return rc;
 
-out_shm_alloc:
+out_close_session:
 	tee_client_close_session(dp_tee_priv->ctx, dp_tee_priv->session);
-out_tee_session:
+out_close_context:
 	tee_client_close_context(dp_tee_priv->ctx);
+out_free_priv:
+	kfree(dp_tee_priv);
 
 	return rc;
 }
