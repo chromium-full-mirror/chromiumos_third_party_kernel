@@ -30,6 +30,50 @@
 		default-brightness-level = <576>;
 	};
 
+	usb_a0: connector-0 {
+		compatible = "usb-a-connector";
+		vbus-supply = <&pp5000_usb>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				usb_a0_hs: endpoint { };
+			};
+
+			port@1 {
+				reg = <1>;
+
+				usb_a0_ss: endpoint { };
+			};
+		};
+	};
+
+	usb_a1: connector-1 {
+		compatible = "usb-a-connector";
+		vbus-supply = <&pp5000_usb>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				usb_a1_hs: endpoint { };
+			};
+
+			port@1 {
+				reg = <1>;
+
+				usb_a1_ss: endpoint { };
+			};
+		};
+	};
+
 	dmic_codec: dmic-codec {
 		compatible = "dmic-codec";
 		#sound-dai-cells = <0>;
@@ -1306,19 +1350,47 @@
 			usb_c0: connector@0 {
 				compatible = "usb-c-connector";
 				reg = <0>;
-				label = "left";
 				power-role = "dual";
 				data-role = "host";
 				try-power-role = "source";
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@0 {
+						reg = <0>;
+
+						usb_c0_hs: endpoint { };
+					};
+
+					usb_c0_ss_port: port@1 {
+						reg = <1>;
+					};
+				};
 			};
 
 			usb_c1: connector@1 {
 				compatible = "usb-c-connector";
 				reg = <1>;
-				label = "right";
 				power-role = "dual";
 				data-role = "host";
 				try-power-role = "source";
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@0 {
+						reg = <0>;
+
+						usb_c1_hs: endpoint { };
+					};
+
+					usb_c1_ss_port: port@1 {
+						reg = <1>;
+					};
+				};
 			};
 		};
 	};
@@ -1377,11 +1449,78 @@ spi_ap_fp: &spi5 {
 
 	status = "okay";
 
-	hub@2 {
+	/* 3.x hub on port 1 */
+	usb_hub_3_0: hub@1 {
+		compatible = "usb1da0,5511";
+		reg = <1>;
+		peer-hub = <&usb_hub_2_0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@1 {
+				reg = <1>;
+
+				usb_hub_dsp1_ss: endpoint { };
+			};
+
+			port@2 {
+				reg = <2>;
+
+				usb_hub_dsp2_ss: endpoint { };
+			};
+
+			port@3 {
+				reg = <3>;
+
+				usb_hub_dsp3_ss: endpoint { };
+			};
+
+			port@4 {
+				reg = <4>;
+
+				usb_hub_dsp4_ss: endpoint { };
+			};
+		};
+	};
+
+	/* 2.0 hub on port 2 */
+	usb_hub_2_0: hub@2 {
 		compatible = "usb1da0,55a1";
 		reg = <2>;
+		peer-hub = <&usb_hub_3_0>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@1 {
+				reg = <1>;
+
+				usb_hub_dsp1_hs: endpoint { };
+			};
+
+			port@2 {
+				reg = <2>;
+
+				usb_hub_dsp2_hs: endpoint { };
+			};
+
+			port@3 {
+				reg = <3>;
+
+				usb_hub_dsp3_hs: endpoint { };
+			};
+
+			port@4 {
+				reg = <4>;
+
+				usb_hub_dsp4_hs: endpoint { };
+			};
+		};
 
 		bluetooth@5 {
 			compatible = "usb489,e111";
