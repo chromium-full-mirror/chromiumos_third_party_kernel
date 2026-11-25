@@ -118,3 +118,75 @@
 		CROS_STD_MAIN_KEYMAP
 	>;
 };
+
+/* USB hub port 1: USB-A0 */
+&usb_hub_dsp1_hs {
+	remote-endpoint = <&usb_a0_hs>;
+};
+
+&usb_a0_hs {
+	remote-endpoint = <&usb_hub_dsp1_hs>;
+};
+
+&usb_hub_dsp1_ss {
+	remote-endpoint = <&usb_a0_ss>;
+};
+
+&usb_a0_ss {
+	remote-endpoint = <&usb_hub_dsp1_ss>;
+};
+
+/* USB hub port 2: USB-C1 */
+&usb_hub_dsp2_hs {
+	remote-endpoint = <&usb_c1_hs>;
+};
+
+&usb_c1_hs {
+	remote-endpoint = <&usb_hub_dsp2_hs>;
+};
+
+&usb_hub_dsp2_ss {
+	remote-endpoint = <&usb_c1_ss>;
+};
+
+&usb_c1_ss_port {
+	usb_c1_ss: endpoint {
+		remote-endpoint = <&usb_hub_dsp2_ss>;
+	};
+};
+
+/* USB hub port 3: USB-C0 */
+&usb_hub_dsp3_hs {
+	remote-endpoint = <&usb_c0_hs>;
+};
+
+&usb_c0_hs {
+	remote-endpoint = <&usb_hub_dsp3_hs>;
+};
+
+&usb_hub_dsp3_ss {
+	remote-endpoint = <&usb_c0_ss>;
+};
+
+&usb_c0_ss_port {
+	usb_c0_ss: endpoint {
+		remote-endpoint = <&usb_hub_dsp3_ss>;
+	};
+};
+
+/* USB hub port 4: USB-A1 */
+&usb_hub_dsp4_hs {
+	remote-endpoint = <&usb_a1_hs>;
+};
+
+&usb_a1_hs {
+	remote-endpoint = <&usb_hub_dsp4_hs>;
+};
+
+&usb_hub_dsp4_ss {
+	remote-endpoint = <&usb_a1_ss>;
+};
+
+&usb_a1_ss {
+	remote-endpoint = <&usb_hub_dsp4_ss>;
+};
