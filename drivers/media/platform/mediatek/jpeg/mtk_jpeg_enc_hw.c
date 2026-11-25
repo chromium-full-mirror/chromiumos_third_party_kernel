@@ -367,9 +367,19 @@ static void mtk_jpegenc_put_buf(struct mtk_jpegenc_comp_dev *jpeg)
 	spin_unlock_irqrestore(&ctx->done_queue_lock, flags);
 }
 
-static void jpeg_buf_queue_dec(struct mtk_jpeg_ctx *ctx)
+static void mtk_jpegenc_finish_job(struct mtk_jpegenc_comp_dev *jpeg,
+				   struct mtk_jpeg_ctx *ctx)
 {
+	struct mtk_jpeg_dev *master_jpeg = jpeg->master_dev;
+	unsigned long flags;
+
+	/* Publish the idle core only after all buffer and PM accesses finish. */
+	spin_lock_irqsave(&master_jpeg->hw_lock, flags);
+	jpeg->hw_state = MTK_JPEG_HW_IDLE;
+	atomic_inc(&master_jpeg->hw_rdy);
 	atomic_dec(&ctx->buf_list_cnt);
+	spin_unlock_irqrestore(&master_jpeg->hw_lock, flags);
+	wake_up(&master_jpeg->hw_wq);
 }
 
 static void mtk_jpegenc_timeout_work(struct work_struct *work)
@@ -379,17 +389,31 @@ static void mtk_jpegenc_timeout_work(struct work_struct *work)
 		container_of(dly_work,
 			     struct mtk_jpegenc_comp_dev,
 			     job_timeout_work);
-	struct mtk_jpeg_dev *master_jpeg = cjpeg->master_dev;
 	enum vb2_buffer_state buf_state = VB2_BUF_STATE_ERROR;
 	struct vb2_v4l2_buffer *src_buf, *dst_buf;
 	struct mtk_jpeg_ctx *ctx;
+	unsigned long flags;
 
+	spin_lock_irqsave(&cjpeg->hw_lock, flags);
+	if (!cjpeg->hw_param.job_active) {
+		spin_unlock_irqrestore(&cjpeg->hw_lock, flags);
+		return;
+	}
+	cjpeg->hw_param.job_active = false;
 	src_buf = cjpeg->hw_param.src_buffer;
 	dst_buf = cjpeg->hw_param.dst_buffer;
 	ctx = cjpeg->hw_param.curr_ctx;
-	v4l2_m2m_buf_copy_metadata(src_buf, dst_buf, true);
-
 	mtk_jpeg_enc_reset(cjpeg->reg_base);
+	writel(0, cjpeg->reg_base + JPEG_ENC_INT_STS);
+	spin_unlock_irqrestore(&cjpeg->hw_lock, flags);
+
+	dev_err(cjpeg->dev,
+		"JPEG encode timeout: ctx=%p frame=%u src=%u dst=%u in_flight=%d\n",
+		ctx, container_of(dst_buf, struct mtk_jpeg_src_buf, b)->frame_num,
+		src_buf->vb2_buf.index, dst_buf->vb2_buf.index,
+		atomic_read(&ctx->buf_list_cnt));
+
+	v4l2_m2m_buf_copy_metadata(src_buf, dst_buf, true);
 
 #if IS_ENABLED(CONFIG_MTK_MMDVFS)
 	mtk_jpegenc_dvfs_end(cjpeg);
@@ -398,13 +422,10 @@ static void mtk_jpegenc_timeout_work(struct work_struct *work)
 	mtk_jpegenc_end_bw_request(cjpeg);
 #endif
 
-	cjpeg->hw_state = MTK_JPEG_HW_IDLE;
-	atomic_inc(&master_jpeg->hw_rdy);
-	wake_up(&master_jpeg->hw_wq);
 	v4l2_m2m_buf_done(src_buf, buf_state);
 	mtk_jpegenc_put_buf(cjpeg);
-	jpeg_buf_queue_dec(ctx);
 	pm_runtime_put(cjpeg->dev);
+	mtk_jpegenc_finish_job(cjpeg, ctx);
 }
 
 static irqreturn_t mtk_jpegenc_hw_irq_handler(int irq, void *priv)
@@ -414,23 +435,30 @@ static irqreturn_t mtk_jpegenc_hw_irq_handler(int irq, void *priv)
 	struct mtk_jpeg_ctx *ctx;
 	u32 result_size;
 	u32 irq_status;
+	unsigned long flags;
 
 	struct mtk_jpegenc_comp_dev *jpeg = priv;
-#if !(IS_ENABLED(CONFIG_MTK_MMDVFS) || IS_ENABLED(CONFIG_INTERCONNECT_MTK_MMQOS_COMMON))
-	struct mtk_jpeg_dev *master_jpeg = jpeg->master_dev;
-#endif
 
-	ctx = jpeg->hw_param.curr_ctx;
-	cancel_delayed_work(&jpeg->job_timeout_work);
-
-	src_buf = jpeg->hw_param.src_buffer;
-	dst_buf = jpeg->hw_param.dst_buffer;
-	v4l2_m2m_buf_copy_metadata(src_buf, dst_buf, true);
-
+	spin_lock_irqsave(&jpeg->hw_lock, flags);
+	if (!jpeg->hw_param.job_active) {
+		spin_unlock_irqrestore(&jpeg->hw_lock, flags);
+		return IRQ_HANDLED;
+	}
 	irq_status = readl(jpeg->reg_base + JPEG_ENC_INT_STS) &
 		JPEG_ENC_INT_STATUS_MASK_ALLIRQ;
-	if (irq_status)
-		writel(0, jpeg->reg_base + JPEG_ENC_INT_STS);
+	if (!irq_status) {
+		spin_unlock_irqrestore(&jpeg->hw_lock, flags);
+		return IRQ_NONE;
+	}
+	writel(0, jpeg->reg_base + JPEG_ENC_INT_STS);
+	jpeg->hw_param.job_active = false;
+	ctx = jpeg->hw_param.curr_ctx;
+	src_buf = jpeg->hw_param.src_buffer;
+	dst_buf = jpeg->hw_param.dst_buffer;
+	spin_unlock_irqrestore(&jpeg->hw_lock, flags);
+
+	cancel_delayed_work(&jpeg->job_timeout_work);
+	v4l2_m2m_buf_copy_metadata(src_buf, dst_buf, true);
 	if (!(irq_status & JPEG_ENC_INT_STATUS_DONE))
 		dev_warn(jpeg->dev, "Jpg Enc occurs unknown Err.");
 
@@ -445,12 +473,8 @@ static irqreturn_t mtk_jpegenc_hw_irq_handler(int irq, void *priv)
 	atomic_set(&jpeg->irq_done, 1);
 	wake_up_interruptible(&jpeg->irq_queue);
 #else
-	jpeg_buf_queue_dec(ctx);
-	jpeg->hw_state = MTK_JPEG_HW_IDLE;
-
-	wake_up(&master_jpeg->hw_wq);
-	atomic_inc(&master_jpeg->hw_rdy);
 	pm_runtime_put(jpeg->dev);
+	mtk_jpegenc_finish_job(jpeg, ctx);
 #endif
 
 	return IRQ_HANDLED;
@@ -518,12 +542,8 @@ static int jpeg_irq_done_kthread(void *data)
 #endif
 		ctx = comp_dev->hw_param.curr_ctx;
 
-		jpeg_buf_queue_dec(ctx);
-		comp_dev->hw_state = MTK_JPEG_HW_IDLE;
-
-		wake_up(&master_jpeg->hw_wq);
-		atomic_inc(&master_jpeg->hw_rdy);
 		pm_runtime_put(master_jpeg->dev);
+		mtk_jpegenc_finish_job(comp_dev, ctx);
 	}
 
 	return 0;

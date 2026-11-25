@@ -846,14 +846,34 @@ static struct vb2_v4l2_buffer *mtk_jpeg_buf_remove(struct mtk_jpeg_ctx *ctx,
 		return v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
 }
 
+static void mtk_jpeg_drain_done(struct mtk_jpeg_ctx *ctx)
+{
+	struct mtk_jpeg_src_buf *buf;
+	unsigned long flags;
+
+	spin_lock_irqsave(&ctx->done_queue_lock, flags);
+	while (!list_empty(&ctx->dst_done_queue)) {
+		buf = list_first_entry(&ctx->dst_done_queue, struct mtk_jpeg_src_buf, list);
+		list_del_init(&buf->list);
+		/* Guard against completing a buffer that is no longer active. */
+		if (buf->b.vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+			v4l2_m2m_buf_done(&buf->b, VB2_BUF_STATE_ERROR);
+	}
+	ctx->last_done_frame_num = ctx->total_frame_num;
+	spin_unlock_irqrestore(&ctx->done_queue_lock, flags);
+}
+
 static void mtk_jpeg_enc_stop_streaming(struct vb2_queue *q)
 {
 	struct mtk_jpeg_ctx *ctx = vb2_get_drv_priv(q);
 	struct mtk_jpeg_dev *jpeg = ctx->jpeg;
 	struct vb2_v4l2_buffer *vb;
 
-	if (jpeg->variant->multi_core)
+	if (jpeg->variant->multi_core) {
 		wait_event(jpeg->hw_wq, (atomic_read(&ctx->buf_list_cnt) == 0));
+		if (V4L2_TYPE_IS_CAPTURE(q->type))
+			mtk_jpeg_drain_done(ctx);
+	}
 
 	while ((vb = mtk_jpeg_buf_remove(ctx, q->type)))
 		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
@@ -870,8 +890,11 @@ static void mtk_jpeg_dec_stop_streaming(struct vb2_queue *q)
 	 * Before STREAMOFF, we still have to return the old resolution and
 	 * subsampling. Update capture queue when the stream is off.
 	 */
-	if (jpeg->variant->multi_core)
+	if (jpeg->variant->multi_core) {
 		wait_event(jpeg->hw_wq, (atomic_read(&ctx->buf_list_cnt) == 0));
+		if (V4L2_TYPE_IS_CAPTURE(q->type))
+			mtk_jpeg_drain_done(ctx);
+	}
 
 	if (ctx->state == MTK_JPEG_SOURCE_CHANGE &&
 	    V4L2_TYPE_IS_CAPTURE(q->type)) {
@@ -1771,6 +1794,8 @@ retry_select:
 	}
 
 	atomic_dec(&jpeg->hw_rdy);
+	/* Retire the previous watchdog before reusing this core's parameters. */
+	cancel_delayed_work_sync(&comp_jpeg[hw_id]->job_timeout_work);
 	src_buf = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
 	if (!src_buf)
 		goto getbuf_fail;
@@ -1796,9 +1821,6 @@ retry_select:
 	mtk_jpegenc_update_bw_request(ctx, comp_jpeg[hw_id]);
 #endif
 
-	schedule_delayed_work(&comp_jpeg[hw_id]->job_timeout_work,
-			      msecs_to_jiffies(MTK_JPEG_HW_TIMEOUT_MSEC));
-
 	spin_lock_irqsave(&comp_jpeg[hw_id]->hw_lock, flags);
 	jpeg_dst_buf = mtk_jpeg_vb2_to_srcbuf(&dst_buf->vb2_buf);
 	jpeg_dst_buf->curr_ctx = ctx;
@@ -1815,10 +1837,13 @@ retry_select:
 			     comp_jpeg[hw_id]->reg_base,
 			     &src_buf->vb2_buf);
 	mtk_jpeg_set_enc_params(ctx, comp_jpeg[hw_id]->reg_base);
-	mtk_jpeg_enc_start(comp_jpeg[hw_id]->reg_base);
 	v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
 	v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
 	jpeg_buf_queue_inc(ctx);
+	comp_jpeg[hw_id]->hw_param.job_active = true;
+	schedule_delayed_work(&comp_jpeg[hw_id]->job_timeout_work,
+			      msecs_to_jiffies(MTK_JPEG_HW_TIMEOUT_MSEC));
+	mtk_jpeg_enc_start(comp_jpeg[hw_id]->reg_base);
 	v4l2_m2m_job_finish(jpeg->m2m_dev, ctx->fh.m2m_ctx);
 	spin_unlock_irqrestore(&comp_jpeg[hw_id]->hw_lock, flags);
 
@@ -1882,6 +1907,8 @@ retry_select:
 	}
 
 	atomic_dec(&jpeg->hw_rdy);
+	/* Retire the previous watchdog before reusing this core's parameters. */
+	cancel_delayed_work_sync(&comp_jpeg[hw_id]->job_timeout_work);
 	src_buf = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
 	if (!src_buf)
 		goto getbuf_fail;
@@ -1925,9 +1952,6 @@ retry_select:
 	jpeg_drv_update_bw_request(comp_jpeg[hw_id]);
 #endif
 
-	schedule_delayed_work(&comp_jpeg[hw_id]->job_timeout_work,
-			      msecs_to_jiffies(MTK_JPEG_HW_TIMEOUT_MSEC));
-
 	spin_lock_irqsave(&comp_jpeg[hw_id]->hw_lock, flags);
 	jpeg_dst_buf = mtk_jpeg_vb2_to_srcbuf(&dst_buf->vb2_buf);
 	jpeg_dst_buf->curr_ctx = ctx;
@@ -1943,10 +1967,13 @@ retry_select:
 				jpeg_src_buf->bs_size,
 				&bs,
 				&fb);
-	mtk_jpeg_dec_start(comp_jpeg[hw_id]->reg_base);
 	v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
 	v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
 	jpeg_buf_queue_inc(ctx);
+	comp_jpeg[hw_id]->hw_param.job_active = true;
+	schedule_delayed_work(&comp_jpeg[hw_id]->job_timeout_work,
+			      msecs_to_jiffies(MTK_JPEG_HW_TIMEOUT_MSEC));
+	mtk_jpeg_dec_start(comp_jpeg[hw_id]->reg_base);
 	v4l2_m2m_job_finish(jpeg->m2m_dev, ctx->fh.m2m_ctx);
 	spin_unlock_irqrestore(&comp_jpeg[hw_id]->hw_lock, flags);
 

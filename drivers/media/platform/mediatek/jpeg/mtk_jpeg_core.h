@@ -123,6 +123,8 @@ struct mtk_jpeg_hw_param {
 	struct vb2_v4l2_buffer *src_buffer;
 	struct vb2_v4l2_buffer *dst_buffer;
 	struct mtk_jpeg_ctx *curr_ctx;
+	/* Protected by the component's hw_lock. */
+	bool job_active;
 };
 
 enum mtk_jpegenc_hw_id {
