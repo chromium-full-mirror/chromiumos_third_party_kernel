@@ -396,6 +396,7 @@ struct platform_driver mtk_edp_phy_driver = {
 	.probe = mtk_dp_phy_probe,
 	.driver = {
 		.name = "mediatek-edp-phy",
+		.suppress_bind_attrs = true,
 	},
 };
 
