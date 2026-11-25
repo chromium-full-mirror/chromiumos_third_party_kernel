@@ -153,20 +153,75 @@
 	};
 };
 
-&usb_c0 {
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
+&usb_a1 {
+	status = "disabled";
+};
 
-		port@1 {
-			reg = <1>;
+/* USB hub port 1: USB-C1 */
+&usb_hub_dsp1_hs {
+	remote-endpoint = <&usb_c1_hs>;
+};
 
-			typec_port0: endpoint {
-				remote-endpoint = <&anx_typec0>;
-			};
-		};
+&usb_c1_hs {
+	remote-endpoint = <&usb_hub_dsp1_hs>;
+};
+
+&usb_hub_dsp1_ss {
+	remote-endpoint = <&usb_c1_ss>;
+};
+
+&usb_c1_ss_port {
+	usb_c1_ss: endpoint {
+		remote-endpoint = <&usb_hub_dsp1_ss>;
 	};
 };
+
+/* USB hub port 2: USB-C0 (shares SS port@1 with anx7625 mode-switch) */
+&usb_hub_dsp2_hs {
+	remote-endpoint = <&usb_c0_hs>;
+};
+
+&usb_c0_hs {
+	remote-endpoint = <&usb_hub_dsp2_hs>;
+};
+
+&usb_hub_dsp2_ss {
+	remote-endpoint = <&usb_c0_ss>;
+};
+
+&usb_c0_ss_port {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	usb_c0_ss: endpoint@0 {
+		reg = <0>;
+		remote-endpoint = <&usb_hub_dsp2_ss>;
+	};
+
+	typec_port0: endpoint@1 {
+		reg = <1>;
+		remote-endpoint = <&anx_typec0>;
+	};
+};
+
+/* USB hub port 3: USB-A0 */
+&usb_hub_dsp3_hs {
+	remote-endpoint = <&usb_a0_hs>;
+};
+
+&usb_a0_hs {
+	remote-endpoint = <&usb_hub_dsp3_hs>;
+};
+
+&usb_hub_dsp3_ss {
+	remote-endpoint = <&usb_a0_ss>;
+};
+
+&usb_a0_ss {
+	remote-endpoint = <&usb_hub_dsp3_ss>;
+};
+
+/* USB hub port 4 is unused on Navi */
 
 &i2c2 {
 	/delete-node/ touchscreen@41;
