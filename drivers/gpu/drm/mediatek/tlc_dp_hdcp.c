@@ -107,6 +107,21 @@ static int dp_tee_match(struct tee_ioctl_version_data *ver, const void *data)
 		return 0;
 }
 
+/*
+ * Return the TEE client only if it is fully set up. Callers must not reach
+ * the TEE through a client that has been torn down or never set up.
+ */
+static struct dp_tee_private *dp_tee_get_priv(struct mtk_hdcp_info *hdcp_info,
+					      const char *caller)
+{
+	if (!hdcp_info->g_init || !hdcp_info->g_dp_tee_priv) {
+		TLCERR("%s: TEE client not initialized\n", caller);
+		return NULL;
+	}
+
+	return hdcp_info->g_dp_tee_priv;
+}
+
 int tee_add_device(struct mtk_hdcp_info *hdcp_info, u32 version)
 {
 	int rc;
@@ -117,12 +132,17 @@ int tee_add_device(struct mtk_hdcp_info *hdcp_info, u32 version)
 	if (hdcp_info->g_init)
 		tee_remove_device(hdcp_info);
 
+	/*
+	 * Publish the new client only once it is fully set up, so that no
+	 * failure path below leaves a dangling pointer in hdcp_info.
+	 */
+	hdcp_info->g_dp_tee_priv = NULL;
+
 	dp_tee_priv = kzalloc(sizeof(*dp_tee_priv), GFP_KERNEL);
 	if (!dp_tee_priv) {
 		TLCERR("%s: tee_alloc_memory failed\n", __func__);
 		return -ENOMEM;
 	}
-	hdcp_info->g_dp_tee_priv = dp_tee_priv;
 
 	/* Open context with TEE driver */
 	dp_tee_priv->ctx = tee_client_open_context(NULL, dp_tee_match, NULL, NULL);
@@ -170,14 +190,16 @@ int tee_add_device(struct mtk_hdcp_info *hdcp_info, u32 version)
 	rc = dp_tee_op_send(dp_tee_priv, TCI_LENGTH, CMD_DEVICE_ADDED);
 	if (rc != 0) {
 		TLCERR("tee_op_send failed, error=%x\n", rc);
-		tee_remove_device(hdcp_info);
-		return rc;
+		goto out_free_shm;
 	}
 
+	hdcp_info->g_dp_tee_priv = dp_tee_priv;
 	hdcp_info->g_init = true;
 
 	return rc;
 
+out_free_shm:
+	tee_shm_free(dp_tee_priv->shm);
 out_close_session:
 	tee_client_close_session(dp_tee_priv->ctx, dp_tee_priv->session);
 out_close_context:
@@ -192,12 +214,15 @@ void tee_remove_device(struct mtk_hdcp_info *hdcp_info)
 {
 	int rc;
 	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct tci_t *tci;
 
-	if (!hdcp_info->g_init)
+	if (!hdcp_info->g_init || !dp_tee_priv)
 		return;
 
 	hdcp_info->g_init = false;
+	hdcp_info->g_dp_tee_priv = NULL;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	memset(tci, 0, TCI_LENGTH);
 	tci->command_id = CMD_DEVICE_REMOVE;
 	rc = dp_tee_op_send(dp_tee_priv, TCI_LENGTH, CMD_DEVICE_REMOVE);
@@ -220,9 +245,13 @@ void tee_remove_device(struct mtk_hdcp_info *hdcp_info)
 int tee_clear_paring(struct mtk_hdcp_info *hdcp_info)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	memset(tci, 0, TCI_LENGTH);
 	tci->command_id = CMD_DEVICE_CLEAN;
@@ -238,9 +267,13 @@ int tee_clear_paring(struct mtk_hdcp_info *hdcp_info)
 int tee_hdcp1x_set_tx_an(struct mtk_hdcp_info *hdcp_info, u8 *an_code)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_WRITE_VAL;
 	tci->cmd_body.cmd_hdcp_write_val.len = DRM_HDCP_AN_LEN;
@@ -259,9 +292,13 @@ int tee_hdcp1x_set_tx_an(struct mtk_hdcp_info *hdcp_info, u8 *an_code)
 int tee_hdcp_enable_encrypt(struct mtk_hdcp_info *hdcp_info, bool enable, u8 version)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_ENABLE_ENCRYPT;
 	if (enable)
@@ -285,9 +322,13 @@ int tee_hdcp_enable_encrypt(struct mtk_hdcp_info *hdcp_info, bool enable, u8 ver
 int tee_hdcp1x_soft_rst(struct mtk_hdcp_info *hdcp_info)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_WRITE_VAL;
 	tci->cmd_body.cmd_hdcp_write_val.type = TYPE_HDCP_PARAM_RST_1;
@@ -307,9 +348,13 @@ int tee_hdcp1x_soft_rst(struct mtk_hdcp_info *hdcp_info)
 int tee_hdcp2_soft_rst(struct mtk_hdcp_info *hdcp_info)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	tci->command_id = CMD_WRITE_VAL;
 	tci->cmd_body.cmd_hdcp_write_val.type = TYPE_HDCP_PARAM_RST_2;
 	/* No need input. Set default value 0 for check */
@@ -330,9 +375,13 @@ int tee_hdcp2_soft_rst(struct mtk_hdcp_info *hdcp_info)
 int tee_get_aksv(struct mtk_hdcp_info *hdcp_info, u8 *aksv)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_GET_AKSV;
 
@@ -351,9 +400,13 @@ int tee_get_aksv(struct mtk_hdcp_info *hdcp_info, u8 *aksv)
 int tee_calculate_lm(struct mtk_hdcp_info *hdcp_info, u8 *bksv)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_CALCULATE_LM;
 	memcpy(tci->cmd_body.cmd_hdcp_calculate_lm.bksv, bksv, DRM_HDCP_KSV_LEN);
@@ -370,9 +423,13 @@ int tee_calculate_lm(struct mtk_hdcp_info *hdcp_info, u8 *bksv)
 int tee_compare_r0(struct mtk_hdcp_info *hdcp_info, u8 *r0, u32 len)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_COMPARE_R0;
 	tci->cmd_body.cmd_hdcp_compare.rx_val_len = len;
@@ -391,9 +448,13 @@ int tee_hdcp1x_compute_compare_v(struct mtk_hdcp_info *hdcp_info,
 				 u8 *crypto_param, u32 param_len, u8 *rx_v)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_COMPARE_V1;
 	tci->cmd_body.cmd_hdcp_compare.rx_val_len = 20;
@@ -415,9 +476,13 @@ int tee_ake_certificate(struct mtk_hdcp_info *hdcp_info,
 			u8 *certificate, bool *stored, u8 *out_m, u8 *out_ekm)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_AKE_CERTIFICATE;
 	memcpy(tci->cmd_body.cmd_hdcp_ake_certificate.certification,
@@ -442,9 +507,13 @@ int tee_ake_certificate(struct mtk_hdcp_info *hdcp_info,
 int tee_enc_rsaes_oaep(struct mtk_hdcp_info *hdcp_info, u8 *ekm)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_ENC_KM;
 
@@ -464,9 +533,13 @@ int tee_ake_h_prime(struct mtk_hdcp_info *hdcp_info,
 		    u8 *rtx, u8 *rrx, u8 *rx_caps, u8 *tx_caps, u8 *rx_h, u32 rx_h_len)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_AKE_H_PRIME;
 	tci->cmd_body.cmd_hdcp_ake_h_prime.rx_h_len = rx_h_len;
@@ -490,9 +563,13 @@ int tee_ake_h_prime(struct mtk_hdcp_info *hdcp_info,
 int tee_ake_paring(struct mtk_hdcp_info *hdcp_info, u8 *rx_ekm)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_AKE_PARING;
 	memcpy(tci->cmd_body.cmd_hdcp_ake_paring.ekm, rx_ekm, HDCP_2_2_E_KH_KM_LEN);
@@ -507,9 +584,13 @@ int tee_ake_paring(struct mtk_hdcp_info *hdcp_info, u8 *rx_ekm)
 int tee_lc_l_prime(struct mtk_hdcp_info *hdcp_info, u8 *rn, u8 *rx_l, u32 len)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_LC_L_PRIME;
 	memcpy(tci->cmd_body.cmd_hdcp_lc_l_prime.rn, rn, HDCP_2_2_RN_LEN);
@@ -529,10 +610,14 @@ int tee_lc_l_prime(struct mtk_hdcp_info *hdcp_info, u8 *rn, u8 *rx_l, u32 len)
 int tee_ske_enc_ks(struct mtk_hdcp_info *hdcp_info, u8 *riv, u8 *eks)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 	u8 *share_buffer = NULL;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_SKE_CAL_EKS;
 	memcpy(tci->cmd_body.cmd_hdcp_ske_eks.riv, riv, HDCP_2_2_RIV_LEN);
@@ -551,10 +636,14 @@ int tee_hdcp2_compute_compare_v(struct mtk_hdcp_info *hdcp_info,
 				u8 *crypto_param, u32 param_len, u8 *rx_v, u8 *tx_v)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 	u8 *share_buffer = NULL;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_COMPARE_V2;
 	tci->cmd_body.cmd_hdcp_compare.rx_val_len = 16;
@@ -578,9 +667,13 @@ int tee_hdcp2_compute_compare_m(struct mtk_hdcp_info *hdcp_info,
 				u8 *crypto_param, u32 param_len, u8 *rx_m)
 {
 	int rc;
-	struct dp_tee_private *dp_tee_priv = hdcp_info->g_dp_tee_priv;
-	struct tci_t *tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
+	struct dp_tee_private *dp_tee_priv = dp_tee_get_priv(hdcp_info, __func__);
+	struct tci_t *tci;
 
+	if (!dp_tee_priv)
+		return -ENODEV;
+
+	tci = (struct tci_t *)dp_tee_priv->shm->kaddr;
 	/* Copy parameters */
 	tci->command_id = CMD_COMPARE_M;
 	tci->cmd_body.cmd_hdcp_compare.rx_val_len = HDCP_2_2_MPRIME_LEN;

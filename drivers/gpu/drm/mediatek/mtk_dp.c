@@ -1994,6 +1994,14 @@ static void mtk_dp_init_port(struct mtk_dp *mtk_dp)
 
 void mtk_dp_check_hdcp_version(struct mtk_dp *mtk_dp, bool only_hdcp1x)
 {
+	/*
+	 * The enable flags must describe the session set up below, not the
+	 * one that was active before this call. Clear both, and let the
+	 * support probes set whichever one applies.
+	 */
+	mtk_dp->hdcp_info.hdcp1x_info.enable = false;
+	mtk_dp->hdcp_info.hdcp2_info.enable = false;
+
 	if (!only_hdcp1x && dp_tx_hdcp2_support(&mtk_dp->hdcp_info))
 		return;
 
