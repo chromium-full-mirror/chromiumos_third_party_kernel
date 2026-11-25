@@ -354,8 +354,8 @@ static void mtk_crtc_plane_switch_sec_state(struct drm_crtc *crtc,
 	if (plane_num == 0)
 		return;
 
-	/* If only the cursor is updated, not switching secure state */
-	if (plane_num == 1 && cursor_update)
+	/* If only a non-secure cursor is updated, not switching secure state */
+	if (plane_num == 1 && cursor_update && !sec_on)
 		return;
 
 	if (!sec_on) {
@@ -534,20 +534,12 @@ struct mtk_ddp_comp *mtk_ddp_comp_for_plane(struct drm_crtc *crtc,
 }
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
-static void ddp_cmdq_cb(struct mbox_client *cl, void *mssg)
+static void ddp_cmdq_cb_work(struct mtk_crtc *mtk_crtc, void *mssg)
 {
 	struct cmdq_cb_data *data = mssg;
-	struct cmdq_client *cmdq_cl = container_of(cl, struct cmdq_client, client);
-	struct mtk_crtc *mtk_crtc = container_of(cmdq_cl, struct mtk_crtc, cmdq_client);
 	struct mtk_crtc_state *state;
 	unsigned int i;
 	unsigned long flags;
-	bool is_secure = (data->pkt && data->pkt->sec_data);
-
-	if (is_secure)
-		mtk_crtc = container_of(cmdq_cl, struct mtk_crtc, sec_cmdq_client);
-	else
-		mtk_crtc = container_of(cmdq_cl, struct mtk_crtc, cmdq_client);
 
 	if (data->sta < 0) {
 		/*
@@ -621,6 +613,21 @@ ddp_cmdq_cb_out:
 	complete_all(&data->pkt->done);
 	if (data->pkt->managed)
 		cmdq_pkt_put(data->pkt);
+}
+
+/* Resolve mtk_crtc from the channel, never from the packet's sec_data */
+static void ddp_cmdq_cb(struct mbox_client *cl, void *mssg)
+{
+	struct cmdq_client *cmdq_cl = container_of(cl, struct cmdq_client, client);
+
+	ddp_cmdq_cb_work(container_of(cmdq_cl, struct mtk_crtc, cmdq_client), mssg);
+}
+
+static void ddp_sec_cmdq_cb(struct mbox_client *cl, void *mssg)
+{
+	struct cmdq_client *cmdq_cl = container_of(cl, struct cmdq_client, client);
+
+	ddp_cmdq_cb_work(container_of(cmdq_cl, struct mtk_crtc, sec_cmdq_client), mssg);
 }
 
 /*
@@ -1192,8 +1199,18 @@ static int mtk_crtc_verify_crc_source(struct drm_crtc *crtc, const char *src,
 int mtk_crtc_plane_check(struct drm_crtc *crtc, struct drm_plane *plane,
 			 struct mtk_plane_state *state)
 {
+	struct drm_framebuffer *fb = state->base.fb;
 	unsigned int local_layer;
 	struct mtk_ddp_comp *comp;
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	bool has_sec_chan = !!to_mtk_crtc(crtc)->sec_cmdq_client.chan;
+#else
+	bool has_sec_chan = false;
+#endif
+
+	/* A secure fb can only be programmed through the secure GCE channel */
+	if (fb && mtk_plane_fb_is_secure(fb) && !has_sec_chan)
+		return -EINVAL;
 
 	comp = mtk_ddp_comp_for_plane(crtc, plane, &local_layer);
 	if (comp)
@@ -1731,7 +1748,7 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 		mtk_crtc->sec_cmdq_client.client.dev = mtk_crtc->mmsys_dev;
 		mtk_crtc->sec_cmdq_client.client.tx_block = false;
 		mtk_crtc->sec_cmdq_client.client.knows_txdone = true;
-		mtk_crtc->sec_cmdq_client.client.rx_callback = ddp_cmdq_cb;
+		mtk_crtc->sec_cmdq_client.client.rx_callback = ddp_sec_cmdq_cb;
 		mtk_crtc->sec_cmdq_client.chan =
 				mbox_request_channel(&mtk_crtc->sec_cmdq_client.client, i + 1);
 		if (IS_ERR(mtk_crtc->sec_cmdq_client.chan)) {
