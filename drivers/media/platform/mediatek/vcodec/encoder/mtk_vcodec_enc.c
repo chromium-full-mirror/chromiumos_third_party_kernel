@@ -847,8 +847,10 @@ static int vb2ops_venc_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct mtk_vcodec_enc_ctx *ctx = vb2_get_drv_priv(q);
 	struct venc_enc_param param = { };
+	struct v4l2_m2m_queue_ctx *q_ctx;
+	struct vb2_v4l2_buffer *buf;
+	bool flush_buf_queued = false;
 	int ret;
-	int i;
 
 	/* Once state turn into MTK_STATE_ABORT, we need stop_streaming
 	  * to clear it
@@ -900,20 +902,22 @@ static int vb2ops_venc_start_streaming(struct vb2_queue *q, unsigned int count)
 	return 0;
 
 err_start_stream:
-	for (i = 0; i < vb2_get_num_buffers(q); ++i) {
-		struct vb2_buffer *buf = vb2_get_buffer(q, i);
-
-		/*
-		 * FIXME: This check is not needed as only active buffers
-		 * can be marked as done.
-		 */
-		if (buf && buf->state == VB2_BUF_STATE_ACTIVE) {
-			mtk_v4l2_venc_dbg(0, ctx, "[%d] id=%d, type=%d, %d->VB2_BUF_STATE_QUEUED",
-					  ctx->id, i, q->type, (int)buf->state);
-			v4l2_m2m_buf_done(to_vb2_v4l2_buffer(buf),
-					  VB2_BUF_STATE_QUEUED);
+	q_ctx = V4L2_TYPE_IS_OUTPUT(q->type) ?
+		&ctx->m2m_ctx->out_q_ctx : &ctx->m2m_ctx->cap_q_ctx;
+	/* Remove ready-queue references before returning buffers to vb2. */
+	while ((buf = v4l2_m2m_buf_remove(q_ctx))) {
+		if (buf == &ctx->empty_flush_buf.vb) {
+			flush_buf_queued = true;
+			continue;
 		}
+		mtk_v4l2_venc_dbg(0, ctx, "[%d] id=%d, type=%d, %d->VB2_BUF_STATE_QUEUED",
+				  ctx->id, buf->vb2_buf.index, q->type,
+				  (int)buf->vb2_buf.state);
+		v4l2_m2m_buf_done(buf, VB2_BUF_STATE_QUEUED);
 	}
+	/* The internal flush marker is owned by the context, not vb2. */
+	if (flush_buf_queued)
+		v4l2_m2m_buf_queue(ctx->m2m_ctx, &ctx->empty_flush_buf.vb);
 
 	return ret;
 }
