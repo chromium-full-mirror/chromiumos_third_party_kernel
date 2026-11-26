@@ -911,9 +911,19 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 	}
 
 	if (mtk_crtc->sec_on) {
-		struct cmdq_pkt *old_sec_handle;
+		struct cmdq_pkt *old_sec_handle = mtk_crtc->sec_cmdq_handle;
 
-		old_sec_handle = mtk_crtc->sec_cmdq_handle;
+		/*
+		 * Keep one secure packet in flight: the secure thread rejects packets beyond
+		 * CMDQ_MAX_TASK_IN_SECURE_THREAD, while their vblank event still fires.
+		 */
+		if (old_sec_handle &&
+		    !wait_for_completion_timeout(&old_sec_handle->done,
+						 msecs_to_jiffies(MTK_CRTC_SEC_CMDQ_TIMEOUT_MS))) {
+			DRM_ERROR("mtk_crtc %d secure cmdq packet stalled\n", drm_crtc_index(crtc));
+			goto update_config_err;
+		}
+
 		mtk_crtc->sec_cmdq_handle = NULL;
 		if (old_sec_handle)
 			cmdq_pkt_put(old_sec_handle);
