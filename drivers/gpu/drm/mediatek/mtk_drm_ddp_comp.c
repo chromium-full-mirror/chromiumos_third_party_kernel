@@ -354,6 +354,7 @@ static const struct mtk_ddp_comp_funcs ddp_ovl = {
 	.enable_vblank = mtk_ovl_enable_vblank,
 	.disable_vblank = mtk_ovl_disable_vblank,
 	.supported_rotations = mtk_ovl_supported_rotations,
+	.is_afbc_supported = mtk_ovl_is_afbc_supported,
 	.layer_nr = mtk_ovl_layer_nr,
 	.layer_check = mtk_ovl_layer_check,
 	.layer_config = mtk_ovl_layer_config,

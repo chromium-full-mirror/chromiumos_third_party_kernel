@@ -90,6 +90,7 @@ void mtk_ovl_layer_off(struct device *dev, unsigned int idx,
 void mtk_ovl_start(struct device *dev);
 void mtk_ovl_stop(struct device *dev);
 unsigned int mtk_ovl_supported_rotations(struct device *dev);
+bool mtk_ovl_is_afbc_supported(struct device *dev);
 void mtk_ovl_register_vblank_cb(struct device *dev,
 				void (*vblank_cb)(void *),
 				void *vblank_cb_data);
