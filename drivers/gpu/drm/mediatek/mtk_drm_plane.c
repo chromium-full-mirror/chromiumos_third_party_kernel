@@ -154,7 +154,7 @@ static void mtk_plane_update_new_state(struct drm_plane_state *new_state,
 	dma_addr_t addr;
 	dma_addr_t hdr_addr = 0;
 	unsigned int hdr_pitch = 0;
-	int offset;
+	u64 offset;
 
 	gem = fb->obj[0];
 	mtk_gem = to_mtk_gem_obj(gem);
@@ -164,14 +164,8 @@ static void mtk_plane_update_new_state(struct drm_plane_state *new_state,
 	modifier = fb->modifier;
 
 	if (modifier == DRM_FORMAT_MOD_LINEAR) {
-		/*
-		 * Using dma_addr_t variable to calculate with multiplier of different types,
-		 * for example: addr += (new_state->src.x1 >> 16) * fb->format->cpp[0];
-		 * may cause coverity issue with unintentional overflow.
-		 */
-		offset = (new_state->src.x1 >> 16) * fb->format->cpp[0];
-		addr += offset;
-		offset = (new_state->src.y1 >> 16) * pitch;
+		offset = (u64)(new_state->src.x1 >> 16) * fb->format->cpp[0] +
+			 (u64)(new_state->src.y1 >> 16) * pitch;
 		addr += offset;
 	} else {
 		int width_in_blocks = ALIGN(fb->width, AFBC_DATA_BLOCK_WIDTH)
