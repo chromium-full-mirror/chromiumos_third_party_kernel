@@ -571,8 +571,21 @@ static void mtk_drm_crtc_update_config(struct mtk_drm_crtc *mtk_crtc,
 	mtk_crtc->config_updating = true;
 	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 
-	if (needs_vblank)
-		mtk_crtc->pending_needs_vblank = true;
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	/*
+	 * Get a writable packet before touching any pending state, or drop the update and
+	 * keep the planes dirty for the next one.
+	 */
+	if (mtk_crtc->cmdq_client.chan) {
+		int ret = mbox_flush(mtk_crtc->cmdq_client.chan, 2000);
+
+		if (ret) {
+			DRM_ERROR("mtk_crtc %d flush mbox failed: %d\n", drm_crtc_index(crtc), ret);
+			goto update_config_out;
+		}
+		cmdq_handle->cmd_buf_size = 0;
+	}
+#endif
 
 	for (i = 0; i < mtk_crtc->layer_nr; i++) {
 		struct drm_plane *plane = &mtk_crtc->planes[i];
@@ -601,8 +614,6 @@ static void mtk_drm_crtc_update_config(struct mtk_drm_crtc *mtk_crtc,
 	}
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	if (mtk_crtc->cmdq_client.chan) {
-		mbox_flush(mtk_crtc->cmdq_client.chan, 2000);
-		cmdq_handle->cmd_buf_size = 0;
 		cmdq_pkt_clear_event(cmdq_handle, mtk_crtc->cmdq_event);
 		cmdq_pkt_wfe(cmdq_handle, mtk_crtc->cmdq_event, false);
 		mtk_crtc_ddp_config(crtc, cmdq_handle);
@@ -623,9 +634,14 @@ static void mtk_drm_crtc_update_config(struct mtk_drm_crtc *mtk_crtc,
 		mbox_send_message(mtk_crtc->cmdq_client.chan, cmdq_handle);
 		mbox_client_txdone(mtk_crtc->cmdq_client.chan, 0);
 	}
+
+update_config_out:
 #endif
 	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 	mtk_crtc->config_updating = false;
+	/* Still send the event of a dropped update, or its commit stalls */
+	if (needs_vblank)
+		mtk_crtc->pending_needs_vblank = true;
 	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 
 	mutex_unlock(&mtk_crtc->hw_lock);
