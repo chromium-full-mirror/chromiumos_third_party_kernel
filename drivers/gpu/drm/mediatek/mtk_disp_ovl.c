@@ -562,7 +562,8 @@ void mtk_ovl_layer_config(struct device *dev, unsigned int idx,
 
 	if (rotation & DRM_MODE_REFLECT_X) {
 		con |= OVL_CON_HORZ_FLIP;
-		addr_offset += pending->pitch - 1;
+		/* Point at the last byte of the visible part of the first row */
+		addr_offset += pending->width * drm_format_info(pending->format)->cpp[0] - 1;
 	}
 
 	if (ovl->data->supports_afbc)
