@@ -1384,7 +1384,7 @@ spi_ap_fp: &spi5 {
 		#size-cells = <0>;
 
 		bluetooth@5 {
-			compatible = "usb0489,e111";
+			compatible = "usb489,e111";
 			reg = <5>;
 			reset-gpios = <&pio 248 GPIO_ACTIVE_LOW>;
 		};
