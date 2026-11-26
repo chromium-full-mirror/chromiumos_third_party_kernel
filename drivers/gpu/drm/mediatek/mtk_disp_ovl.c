@@ -328,6 +328,10 @@ int mtk_ovl_layer_check(struct device *dev, unsigned int idx,
 	if (state->fb->format->is_yuv && rotation != 0)
 		return -EINVAL;
 
+	/* The reflection rewinds in mtk_ovl_layer_config() do not handle AFBC */
+	if (state->fb->modifier != DRM_FORMAT_MOD_LINEAR && rotation != 0)
+		return -EINVAL;
+
 	state->rotation = rotation;
 
 	return 0;
