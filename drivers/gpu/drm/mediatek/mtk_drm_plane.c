@@ -369,3 +369,15 @@ int mtk_plane_init(struct drm_device *dev, struct drm_plane *plane,
 
 	return 0;
 }
+
+/* Size of the AFBC layout programmed by mtk_plane_update_new_state() */
+u64 mtk_plane_afbc_fb_size(const struct drm_framebuffer *fb)
+{
+	u64 blocks = DIV_ROUND_UP(fb->width, AFBC_DATA_BLOCK_WIDTH) *
+		     DIV_ROUND_UP(fb->height, AFBC_DATA_BLOCK_HEIGHT);
+	u64 block_size = AFBC_DATA_BLOCK_WIDTH * AFBC_DATA_BLOCK_HEIGHT * fb->format->cpp[0];
+	u64 hdr_size = ALIGN(blocks * AFBC_HEADER_BLOCK_SIZE, AFBC_HEADER_ALIGNMENT);
+
+	/* The data plane is offset by 1 additional block */
+	return hdr_size + block_size * (blocks + 1);
+}
