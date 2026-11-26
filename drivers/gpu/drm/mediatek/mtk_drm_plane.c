@@ -126,6 +126,10 @@ static int mtk_plane_atomic_async_check(struct drm_plane *plane,
 	if (!plane->state->fb)
 		return -EINVAL;
 
+	/* async_update always enables the layer; let the full commit disable an invisible one */
+	if (!new_plane_state->visible)
+		return -EINVAL;
+
 	ret = mtk_drm_crtc_plane_check(new_plane_state->crtc, plane,
 				       to_mtk_plane_state(new_plane_state));
 	if (ret)
