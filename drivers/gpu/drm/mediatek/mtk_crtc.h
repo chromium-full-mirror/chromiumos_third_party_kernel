@@ -92,6 +92,7 @@ struct mtk_crtc {
 	struct cmdq_client		cmdq_client;
 	struct cmdq_pkt			cmdq_handle;
 	u32				cmdq_event;
+	/* Protected by config_lock. */
 	u32				cmdq_vblank_cnt;
 	wait_queue_head_t		cmdq_done_wq;
 	struct task_struct		*cmdq_done_task;
