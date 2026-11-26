@@ -64,6 +64,7 @@ struct mtk_crtc {
 	struct cmdq_client		cmdq_client;
 	struct cmdq_pkt			cmdq_handle;
 	u32				cmdq_event;
+	/* Protected by config_lock. */
 	u32				cmdq_vblank_cnt;
 
 	struct cmdq_client		sec_cmdq_client;
@@ -542,14 +543,11 @@ static void ddp_cmdq_cb_work(struct mtk_crtc *mtk_crtc, void *mssg)
 	unsigned long flags;
 
 	if (data->sta < 0) {
-		/*
-		 * Keep the count only for a packet aborted by mbox_flush(), so
-		 * that mtk_crtc_update_config() skips clearing the vblank event
-		 * in the next packet. Any other failure leaves the event state
-		 * unknown, so the next packet must clear it.
-		 */
-		if (data->sta != -ECONNABORTED)
+		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+		/* Stop timeout only for last_pkt; ignore older async/secure or NULL. */
+		if (data->pkt == mtk_crtc->last_pkt)
 			mtk_crtc->cmdq_vblank_cnt = 0;
+		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 		/* Unblock waiter immediately; don't stall for 500ms timeout. */
 		complete_all(&data->pkt->done);
 		if (data->pkt->managed)
@@ -790,7 +788,9 @@ static void mtk_crtc_ddp_hw_fini(struct mtk_crtc *mtk_crtc)
 	pm_runtime_put(drm->dev);
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 	mtk_crtc->cmdq_vblank_cnt = 0;
+	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 #endif
 
 	if (crtc->state->event && !crtc->state->active) {
@@ -884,7 +884,6 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	struct mbox_chan *chan = NULL;
 	struct cmdq_pkt *cmdq_handle = NULL;
-	bool pkt_aborted = false;
 	int ret;
 #endif
 	struct drm_crtc *crtc = &mtk_crtc->base;
@@ -906,8 +905,6 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 			DRM_ERROR("mtk_crtc %d flush mbox failed: %d\n", drm_crtc_index(crtc), ret);
 			goto update_config_err;
 		}
-		pkt_aborted = !mtk_crtc->sec_on && mtk_crtc->cmdq_vblank_cnt > 0;
-		mtk_crtc->cmdq_vblank_cnt = 0;
 	}
 
 	if (mtk_crtc->sec_on) {
@@ -958,6 +955,9 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 
 	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 	mtk_crtc->config_updating = true;
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	mtk_crtc->cmdq_vblank_cnt = 0;
+#endif
 	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 
 	if (needs_vblank)
@@ -1003,8 +1003,7 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 	}
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	if (chan) {
-		if (!pkt_aborted)
-			cmdq_pkt_clear_event(cmdq_handle, mtk_crtc->cmdq_event);
+		cmdq_pkt_clear_event(cmdq_handle, mtk_crtc->cmdq_event);
 		cmdq_pkt_wfe(cmdq_handle, mtk_crtc->cmdq_event, false);
 		mtk_crtc_ddp_config(crtc, cmdq_handle);
 		if (mtk_crtc->sec_on)
@@ -1021,11 +1020,10 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 		 * so it's timeout after 3 vblank interrupt.
 		 * If it fail to execute in next 3 vblank, timeout happen.
 		 */
-		mtk_crtc->cmdq_vblank_cnt = 3;
-
 		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 		mtk_crtc->config_updating = false;
 		mtk_crtc->last_pkt = cmdq_handle;
+		mtk_crtc->cmdq_vblank_cnt = 3;
 		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 
 		if (cmdq_handle->managed)
@@ -1034,8 +1032,8 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank,
 		if (mbox_send_message(chan, cmdq_handle) < 0) {
 			spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 			mtk_crtc->last_pkt = NULL;
-			spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 			mtk_crtc->cmdq_vblank_cnt = 0;
+			spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
 			if (cmdq_handle->managed) {
 				mtk_crtc->sec_cmdq_handle = NULL;
 				cmdq_pkt_put(cmdq_handle); /* callback ref */
@@ -1095,11 +1093,21 @@ static void mtk_crtc_ddp_irq(void *data)
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
-	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan)
+	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan) {
 		mtk_crtc_ddp_config(crtc, NULL);
-	else if (mtk_crtc->cmdq_vblank_cnt > 0 && --mtk_crtc->cmdq_vblank_cnt == 0)
-		DRM_ERROR("mtk_crtc %d CMDQ execute command timeout!\n",
-			  drm_crtc_index(&mtk_crtc->base));
+	} else {
+		unsigned long flags;
+		bool cmdq_timeout = false;
+
+		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+		if (mtk_crtc->cmdq_vblank_cnt > 0 && --mtk_crtc->cmdq_vblank_cnt == 0)
+			cmdq_timeout = true;
+		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+
+		if (cmdq_timeout)
+			DRM_ERROR("mtk_crtc %d CMDQ execute command timeout!\n",
+				  drm_crtc_index(&mtk_crtc->base));
+	}
 #else
 	if (!priv->data->shadow_register)
 		mtk_crtc_ddp_config(crtc, NULL);
