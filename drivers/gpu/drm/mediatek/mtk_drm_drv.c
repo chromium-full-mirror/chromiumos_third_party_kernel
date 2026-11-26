@@ -19,10 +19,13 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_helper.h>
 #include <drm/drm_fourcc.h>
+#include <drm/drm_framebuffer.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
+#include <drm/drm_modeset_helper.h>
 #include <drm/drm_of.h>
+#include <drm/drm_plane.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_vblank.h>
 
@@ -32,6 +35,7 @@
 #include "mtk_drm_ddp_comp.h"
 #include "mtk_drm_drv.h"
 #include "mtk_drm_gem.h"
+#include "mtk_drm_plane.h"
 
 #define DRIVER_NAME "mediatek"
 #define DRIVER_DESC "Mediatek SoC DRM"
@@ -43,6 +47,81 @@ static const struct drm_mode_config_helper_funcs mtk_drm_mode_config_helpers = {
 	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
 };
 
+static const struct drm_framebuffer_funcs mtk_gem_fb_funcs = {
+	.destroy	= drm_gem_fb_destroy,
+	.create_handle	= drm_gem_fb_create_handle,
+};
+
+static struct drm_framebuffer *
+mtk_afbc_fb_init(struct drm_device *dev, struct drm_file *file,
+		 const struct drm_mode_fb_cmd2 *cmd)
+{
+	struct drm_framebuffer *fb;
+	struct drm_gem_object *obj;
+	u64 afbc_size, min_size;
+	int ret;
+
+	fb = kzalloc(sizeof(*fb), GFP_KERNEL);
+	if (!fb)
+		return ERR_PTR(-ENOMEM);
+
+	if (drm_drv_uses_atomic_modeset(dev) &&
+	    !drm_any_plane_has_format(dev, cmd->pixel_format, cmd->modifier[0])) {
+		drm_dbg_kms(dev, "Unsupported pixel format %p4cc / modifier 0x%llx\n",
+			    &cmd->pixel_format, cmd->modifier[0]);
+		ret = -EINVAL;
+		goto err_free;
+	}
+
+	/*
+	 * Look the object up once, before the fb is published. The command's
+	 * handle ID could otherwise be reused for a smaller object between two
+	 * lookups.
+	 */
+	obj = drm_gem_object_lookup(file, cmd->handles[0]);
+	if (!obj) {
+		drm_dbg_kms(dev, "Failed to lookup GEM object\n");
+		ret = -ENOENT;
+		goto err_free;
+	}
+
+	drm_helper_mode_fill_fb_struct(dev, fb, cmd);
+
+	/* Keep the linear minimum drm_gem_fb_create() would have checked */
+	min_size = (u64)cmd->offsets[0] + (u64)(cmd->height - 1) * cmd->pitches[0] +
+		   drm_format_info_min_pitch(fb->format, 0, cmd->width);
+	/*
+	 * mtk_plane_update_new_state() scans out an AFBC layout larger than the
+	 * linear one, with a 1 KiB aligned header and block bodies offset by one
+	 * block.
+	 */
+	afbc_size = mtk_plane_afbc_fb_size(fb);
+	min_size = max(min_size, afbc_size);
+	if (obj->size < min_size) {
+		drm_dbg_kms(dev, "AFBC fb needs %llu bytes, object has %zu\n", min_size,
+			    obj->size);
+		ret = -EINVAL;
+		goto err_gem_object_put;
+	}
+
+	fb->obj[0] = obj;
+	/* The fb owns the lookup reference from now on */
+
+	ret = drm_framebuffer_init(dev, fb, &mtk_gem_fb_funcs);
+	if (ret) {
+		drm_err(dev, "Failed to init framebuffer: %d\n", ret);
+		goto err_gem_object_put;
+	}
+
+	return fb;
+
+err_gem_object_put:
+	drm_gem_object_put(obj);
+err_free:
+	kfree(fb);
+	return ERR_PTR(ret);
+}
+
 static struct drm_framebuffer *
 mtk_drm_mode_fb_create(struct drm_device *dev,
 		       struct drm_file *file,
@@ -52,6 +131,13 @@ mtk_drm_mode_fb_create(struct drm_device *dev,
 
 	if (info->num_planes != 1)
 		return ERR_PTR(-EINVAL);
+
+	/*
+	 * Only the AFBC layout is larger than what drm_gem_fb_create() checks;
+	 * validate it before the fb is published, like komeda_fb_create().
+	 */
+	if (cmd->modifier[0] != DRM_FORMAT_MOD_LINEAR)
+		return mtk_afbc_fb_init(dev, file, cmd);
 
 	return drm_gem_fb_create(dev, file, cmd);
 }
