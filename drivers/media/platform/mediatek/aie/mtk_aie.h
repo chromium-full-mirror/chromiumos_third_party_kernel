@@ -880,6 +880,28 @@ struct fd_enq_param {
 	struct user_param user_param;
 } __packed;
 
+/* Kernel-owned inputs; capture metadata is only an output destination. */
+struct aie_job_params {
+	unsigned int sel_mode;
+	unsigned int src_img_fmt;
+	unsigned int src_img_width;
+	unsigned int src_img_height;
+	unsigned int src_img_stride;
+	unsigned int pyramid_base_width;
+	unsigned int pyramid_base_height;
+	unsigned int number_of_pyramid;
+	unsigned int rotate_degree;
+	int en_roi;
+	struct aie_roi src_roi;
+	int en_padding;
+	struct aie_padding src_padding;
+	unsigned int freq_level;
+	unsigned int fld_face_num;
+	struct fld_crop_rip_rop fld_input[FLD_MAX_FRAME];
+	u32 src_img_addr;
+	u32 src_img_addr_uv;
+};
+
 // AIE 3.X
 #ifdef CONFIG_INTERCONNECT_MTK_EXTENSION
 struct mtk_aie_dvfs {
@@ -952,7 +974,9 @@ struct mtk_aie_dev {
 	struct mtk_aie_qos *qos_info;
 #endif
 
-	struct aie_enq_info *aie_cfg;
+	/* Reused only after the previous job's completion work has drained. */
+	struct aie_job_params job_params;
+	struct aie_enq_info *output;
 	struct workqueue_struct *frame_done_wq;
 	void __iomem *fd_base;
 	const struct mtk_aie_variant *variant;
@@ -1038,10 +1062,12 @@ struct mtk_aie_ctx {
 void aie_reset(struct mtk_aie_dev *fd);
 int aie_init(struct mtk_aie_dev *fd, struct user_init *user_init);
 void aie_uninit(struct mtk_aie_dev *fd);
-int aie_prepare(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg);
-void aie_execute(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg);
+int aie_prepare(struct mtk_aie_dev *fd, const struct aie_job_params *params);
+void aie_execute(struct mtk_aie_dev *fd, const struct aie_job_params *params);
 void aie_irqhandle(struct mtk_aie_dev *fd);
-void aie_get_fd_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg);
+void aie_get_fd_result(struct mtk_aie_dev *fd, const struct aie_job_params *params,
+		       struct aie_enq_info *output);
 void aie_get_attr_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg);
-void aie_get_fld_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg);
+void aie_get_fld_result(struct mtk_aie_dev *fd, const struct aie_job_params *params,
+			struct aie_enq_info *output);
 #endif /*__MTK_AIE_H__*/

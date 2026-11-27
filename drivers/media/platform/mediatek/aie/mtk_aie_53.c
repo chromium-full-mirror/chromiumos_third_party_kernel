@@ -623,7 +623,7 @@ static void aie_dumpinfo(struct mtk_aie_dev *fd)
 				  readl(fd->fd_base + i)
 			);
 	}
-	if (fd->aie_cfg->sel_mode == FDMODE) {
+	if (fd->job_params.sel_mode == FDMODE) {
 		cfg_value = (u32 *)fd->base_para->fd_yuv2rgb_cfg_va;
 		for (i = 0; i < fd->fd_yuv2rgb_cfg_size / 4; i++) {
 			fd->tr_info.dump_offset +=
@@ -656,7 +656,7 @@ static void aie_dumpinfo(struct mtk_aie_dev *fd)
 		}
 	}
 
-	if (fd->aie_cfg->sel_mode == ATTRIBUTEMODE) {
+	if (fd->job_params.sel_mode == ATTRIBUTEMODE) {
 		cfg_value = (u32 *)fd->base_para->attr_yuv2rgb_cfg_va;
 		for (i = 0; i < fd->fd_yuv2rgb_cfg_size / 4; i++) {
 			fd->tr_info.dump_offset +=
@@ -690,6 +690,9 @@ static void mtk_aie_job_timeout_work(struct work_struct *work)
 {
 	struct mtk_aie_dev *fd =
 		container_of(work, struct mtk_aie_dev, job_timeout_work.work);
+	u32 irq_status;
+
+	mutex_lock(&fd->fd_lock);
 
 	dev_err(fd->dev, "FD Job timeout!");
 
@@ -701,16 +704,17 @@ static void mtk_aie_job_timeout_work(struct work_struct *work)
 		readl(fd->fd_base + AIE_DMA_CTL_REG)
 	);
 
-	fd->aie_cfg->irq_status = readl(fd->fd_base + AIE_INT_EN_REG);
+	irq_status = readl(fd->fd_base + AIE_INT_EN_REG);
+	fd->output->irq_status = irq_status;
 
 #ifdef CONFIG_DEBUG_FS
-	if (fd->aie_cfg->irq_status & 0x00010000 ||
-	    fd->aie_cfg->irq_status & 0x00100000 ||
-	    fd->aie_cfg->irq_status & 0x01000000)
+	if (irq_status & 0x00010000 ||
+	    irq_status & 0x00100000 ||
+	    irq_status & 0x01000000)
 		aie_dumpinfo(fd);
 #endif
 
-	if (fd->aie_cfg->sel_mode == ATTRIBUTEMODE)
+	if (fd->job_params.sel_mode == ATTRIBUTEMODE)
 		dev_dbg(fd->dev,
 			"[ATTRMODE] w_idx = %d, r_idx = %d\n",
 			fd->attr_para->w_idx,
@@ -722,6 +726,7 @@ static void mtk_aie_job_timeout_work(struct work_struct *work)
 	atomic_dec(&fd->num_composing);
 	mtk_aie_hw_job_finish(fd, VB2_BUF_STATE_ERROR);
 	wake_up(&fd->flushing_waitq);
+	mutex_unlock(&fd->fd_lock);
 }
 
 static int mtk_aie_job_wait_finish(struct mtk_aie_dev *fd)
@@ -1159,17 +1164,55 @@ static const struct v4l2_file_operations fd_video_fops = {
 	.mmap = v4l2_m2m_fop_mmap,
 };
 
-static void mtk_aie_fill_user_param(struct mtk_aie_dev *fd,
-				    struct user_param *user_param,
-				    struct v4l2_ctrl_handler *hdl)
+static int mtk_aie_fill_user_param(struct mtk_aie_dev *fd,
+				   struct aie_job_params *params,
+				   struct v4l2_ctrl_handler *hdl,
+				   struct media_request *req)
 {
+	struct v4l2_ctrl_handler *req_hdl = NULL;
+	struct v4l2_ctrl_ref *ref;
 	struct v4l2_ctrl *ctrl;
+	int ret = 0;
+	bool copied = false;
 
+	if (req)
+		req_hdl = v4l2_ctrl_request_hdl_find(req, hdl);
+	if (req_hdl) {
+		mutex_lock(req_hdl->lock);
+		list_for_each_entry(ref, &req_hdl->ctrl_refs, node) {
+			if (ref->ctrl->id != V4L2_CID_MTK_AIE_PARAM)
+				continue;
+			if (ref->p_req_array_enomem) {
+				ret = -ENOMEM;
+				break;
+			}
+			if (!ref->p_req_valid)
+				break;
+			if (ref->p_req_elems != sizeof(struct user_param) / sizeof(u32)) {
+				ret = -EINVAL;
+				break;
+			}
+			memcpy(params, ref->p_req.p_u32, sizeof(struct user_param));
+			copied = true;
+			break;
+		}
+		mutex_unlock(req_hdl->lock);
+		v4l2_ctrl_request_hdl_put(req_hdl);
+		if (ret || copied)
+			return ret;
+	}
+
+	/* A request without PARAM leaves the current control unchanged. */
 	ctrl = v4l2_ctrl_find(hdl, V4L2_CID_MTK_AIE_PARAM);
-	if (ctrl)
-		memcpy(user_param, ctrl->p_new.p_u32, sizeof(struct user_param));
-	else
+	if (!ctrl) {
 		dev_err(fd->dev, "NO V4L2_CID_MTK_AIE_PARAM!\n");
+		return -EINVAL;
+	}
+
+	v4l2_ctrl_lock(ctrl);
+	memcpy(params, ctrl->p_cur.p_u32, sizeof(struct user_param));
+	v4l2_ctrl_unlock(ctrl);
+	return 0;
 }
 
 static int mtk_aie_job_ready(void *priv)
@@ -1177,9 +1220,15 @@ static int mtk_aie_job_ready(void *priv)
 	struct mtk_aie_ctx *ctx = priv;
 	struct mtk_aie_dev *fd = ctx->fd_dev;
 	struct vb2_v4l2_buffer *src_buf = NULL, *dst_buf = NULL;
-	struct fd_enq_param fd_param = {};
+	struct aie_job_params *params = &fd->job_params;
 	void *plane_vaddr = NULL;
 	int ret = 1;
+
+	/* Private inputs match the control and capture parameter prefixes. */
+	static_assert(offsetof(struct aie_job_params, src_img_addr) ==
+		      sizeof(struct user_param));
+	static_assert(sizeof(struct aie_job_params) ==
+		      offsetof(struct aie_enq_info, fd_version));
 
 	if (!ctx->fh.m2m_ctx) {
 		dev_info(fd->dev, "Memory-to-memory context is NULL\n");
@@ -1198,7 +1247,16 @@ static int mtk_aie_job_ready(void *priv)
 	src_buf = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
 	dst_buf = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
 
-	mtk_aie_fill_user_param(fd, &fd_param.user_param, &ctx->hdl);
+	if (!src_buf || !dst_buf) {
+		ret = 0;
+		goto err_unlock;
+	}
+
+	if (v4l2_ctrl_request_setup(src_buf->vb2_buf.req_obj.req, &ctx->hdl) ||
+	    mtk_aie_fill_user_param(fd, params, &ctx->hdl, src_buf->vb2_buf.req_obj.req)) {
+		ret = 0;
+		goto err_unlock;
+	}
 
 	plane_vaddr = vb2_plane_vaddr(&dst_buf->vb2_buf, 0);
 	if (!plane_vaddr) {
@@ -1214,47 +1272,33 @@ static int mtk_aie_job_ready(void *priv)
 	fd->tr_info.dstdata_size = vb2_get_plane_payload(&dst_buf->vb2_buf, 0);
 #endif
 
-	fd->aie_cfg = (struct aie_enq_info *)plane_vaddr;
-
-	memset(fd->aie_cfg, 0, sizeof(struct aie_enq_info));
-
-	memcpy(fd->aie_cfg, &fd_param.user_param, sizeof(struct user_param));
-
-	if (fd->variant->fld_enable) {
-		fd->aie_cfg->fld_face_num = fd_param.user_param.fld_face_num;
-		memcpy(fd->aie_cfg->fld_input,
-		       fd_param.user_param.fld_input,
-		       FLD_MAX_FRAME * sizeof(struct fld_crop_rip_rop)
-		);
-	}
-
-	fd_param.src_img[0].dma_addr =
+	params->src_img_addr =
 		vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 0);
+	params->src_img_addr_uv = 0;
 
 	if (ctx->src_fmt.num_planes == 2) {
-		fd_param.src_img[1].dma_addr =
+		params->src_img_addr_uv =
 			vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 1);
 	}
 
-	if ((fd->aie_cfg->sel_mode == FDMODE || fd->aie_cfg->sel_mode == ATTRIBUTEMODE) &&
-	    fd->aie_cfg->src_img_fmt == FMT_YUV420_1P) {
-		fd_param.src_img[1].dma_addr =
-			fd_param.src_img[0].dma_addr +
-			fd_param.user_param.src_img_stride *
-			fd_param.user_param.src_img_height;
+	if ((params->sel_mode == FDMODE || params->sel_mode == ATTRIBUTEMODE) &&
+	    params->src_img_fmt == FMT_YUV420_1P) {
+		params->src_img_addr_uv = params->src_img_addr +
+			params->src_img_stride * params->src_img_height;
 	}
 
-	fd->aie_cfg->src_img_addr = fd_param.src_img[0].dma_addr;
-	fd->aie_cfg->src_img_addr_uv = fd_param.src_img[1].dma_addr;
+	fd->output = plane_vaddr;
+	memset(fd->output, 0, sizeof(*fd->output));
+	memcpy(fd->output, params, sizeof(*params));
 
-	if (aie_prepare(fd, fd->aie_cfg)) {
+	if (aie_prepare(fd, params)) {
 		dev_err(fd->dev, "Failed to prepare aie setting\n");
 		ret = 0;
 		goto err_unlock;
 	}
 
 #ifdef CONFIG_INTERCONNECT_MTK_EXTENSION
-	mtk_aie_mmdvfs_set(fd, 1, fd->aie_cfg->freq_level);
+	mtk_aie_mmdvfs_set(fd, 1, params->freq_level);
 #endif
 
 err_unlock:
@@ -1262,7 +1306,8 @@ err_unlock:
 
 ctrl_ret:
 	/* Complete request controls if any */
-	v4l2_ctrl_request_complete(src_buf->vb2_buf.req_obj.req, &ctx->hdl);
+	if (src_buf)
+		v4l2_ctrl_request_complete(src_buf->vb2_buf.req_obj.req, &ctx->hdl);
 
 	return ret;
 }
@@ -1273,6 +1318,11 @@ static void mtk_aie_device_run(void *priv)
 	struct mtk_aie_dev *fd = ctx->fd_dev;
 	int ret = 0;
 
+	/* job_finish can schedule us before the previous callback returns. */
+	cancel_delayed_work_sync(&fd->job_timeout_work);
+	synchronize_irq(fd->irq);
+	flush_work(&fd->req_work.work);
+
 	ret = mtk_aie_job_ready(priv);
 	if (ret != 1) {
 		dev_err(fd->dev, "Failed to run job ready\n");
@@ -1280,8 +1330,10 @@ static void mtk_aie_device_run(void *priv)
 	}
 
 	atomic_inc(&fd->num_composing);
+	mutex_lock(&fd->fd_lock);
 	mtk_aie_hw_job_exec(fd);
-	aie_execute(fd, fd->aie_cfg);
+	aie_execute(fd, &fd->job_params);
+	mutex_unlock(&fd->fd_lock);
 }
 
 static struct v4l2_m2m_ops fd_m2m_ops = {
@@ -1408,50 +1460,49 @@ static void mtk_aie_frame_done_worker(struct work_struct *work)
 	struct mtk_aie_req_work *req_work = (struct mtk_aie_req_work *)work;
 	struct mtk_aie_dev *fd = (struct mtk_aie_dev *)req_work->fd_dev;
 
-	if (fd->reg_cfg.fd_mode == FDMODE) {
+	mutex_lock(&fd->fd_lock);
+	/* A running timeout owns the job; do not parse or touch its output. */
+	if (!cancel_delayed_work(&fd->job_timeout_work))
+		goto unlock;
+
+	if (fd->job_params.sel_mode == FDMODE) {
 		fd->reg_cfg.hw_result = readl(fd->fd_base + AIE_RESULT_0_REG);
 		fd->reg_cfg.hw_result1 = readl(fd->fd_base + AIE_RESULT_1_REG);
 	}
 
-	mutex_lock(&fd->fd_lock);
-
-	switch (fd->aie_cfg->sel_mode) {
+	switch (fd->job_params.sel_mode) {
 	case FDMODE:
-		aie_get_fd_result(fd, fd->aie_cfg);
+		aie_get_fd_result(fd, &fd->job_params, fd->output);
 		break;
 	case ATTRIBUTEMODE:
-		aie_get_attr_result(fd, fd->aie_cfg);
+		aie_get_attr_result(fd, fd->output);
 		break;
 	case FLDMODE:
 		if (fd->variant->fld_enable)
-			aie_get_fld_result(fd, fd->aie_cfg);
+			aie_get_fld_result(fd, &fd->job_params, fd->output);
 		break;
 	default:
 		dev_dbg(fd->dev, "Wrong sel_mode\n");
 		break;
 	}
 
-	mutex_unlock(&fd->fd_lock);
-
 #ifdef CONFIG_DEBUG_FS
 	if (fd->tr_info.trigger_dump[0] != '0') {
-		cancel_delayed_work(&fd->job_timeout_work);
 		aie_irqhandle(fd);
 		aie_reset(fd);
+		aie_dumpinfo(fd);
+		fd->tr_info.trigger_dump[0] = '0';
 		atomic_dec(&fd->num_composing);
 		mtk_aie_hw_job_finish(fd, VB2_BUF_STATE_ERROR);
 		wake_up(&fd->flushing_waitq);
-		aie_dumpinfo(fd);
-		fd->tr_info.trigger_dump[0] = '0';
-		return;
+		goto unlock;
 	}
 #endif
-	if (!cancel_delayed_work(&fd->job_timeout_work))
-		return;
-
 	atomic_dec(&fd->num_composing);
 	mtk_aie_hw_job_finish(fd, VB2_BUF_STATE_DONE);
 	wake_up(&fd->flushing_waitq);
+unlock:
+	mutex_unlock(&fd->fd_lock);
 }
 
 #ifdef CONFIG_DEBUG_FS
@@ -1648,6 +1699,9 @@ static int mtk_aie_resource_init(struct mtk_aie_dev *fd)
 static void mtk_aie_resource_free(struct platform_device *pdev)
 {
 	struct mtk_aie_dev *fd = dev_get_drvdata(&pdev->dev);
+
+	if (fd->frame_done_wq)
+		cancel_delayed_work_sync(&fd->job_timeout_work);
 
 #ifdef CONFIG_INTERCONNECT_MTK_EXTENSION
 	mtk_aie_mmdvfs_uninit(fd);

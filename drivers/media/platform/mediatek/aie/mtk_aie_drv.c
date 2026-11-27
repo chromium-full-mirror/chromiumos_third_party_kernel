@@ -389,12 +389,12 @@ static u32 aie_cmb_stride(u16 low, u16 high)
 	return ((u32)high << 16) | (low & 0x000F);
 }
 
-static inline u16 dif_x(const struct aie_enq_info *aie_cfg)
+static inline u16 dif_x(const struct aie_job_params *aie_cfg)
 {
 	return (u16)(aie_cfg->src_roi.x2 - aie_cfg->src_roi.x1);
 }
 
-static inline u16 dif_y(const struct aie_enq_info *aie_cfg)
+static inline u16 dif_y(const struct aie_job_params *aie_cfg)
 {
 	return (u16)(aie_cfg->src_roi.y2 - aie_cfg->src_roi.y1);
 }
@@ -2030,7 +2030,7 @@ static int aie_load_fw(struct mtk_aie_dev *fd)
 }
 
 static void aie_reset_output_buf(struct mtk_aie_dev *fd,
-				 struct aie_enq_info *aie_cfg)
+				 const struct aie_job_params *aie_cfg)
 {
 	if (aie_cfg->sel_mode == FDMODE) {
 		memset(fd->rs_output_hw.va, 0, fd->rs_output_hw.size);
@@ -2054,7 +2054,7 @@ static void aie_reset_output_buf(struct mtk_aie_dev *fd,
 	}
 }
 
-static int aie_update_cfg(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
+static int aie_update_cfg(struct mtk_aie_dev *fd, const struct aie_job_params *aie_cfg)
 {
 	int crop_width = 0;
 	int crop_height = 0;
@@ -2111,7 +2111,7 @@ static int aie_update_cfg(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 	return 0;
 }
 
-static int aie_config_y2r(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg,
+static int aie_config_y2r(struct mtk_aie_dev *fd, const struct aie_job_params *aie_cfg,
 			  int mode)
 {
 	u32 img_addr = 0;
@@ -2397,7 +2397,7 @@ static int aie_config_y2r(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg,
 	return 0;
 }
 
-static int aie_config_rs(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
+static int aie_config_rs(struct mtk_aie_dev *fd, const struct aie_job_params *aie_cfg)
 {
 	u32 *rs_cfg = NULL;
 	u32 *rs_tbl[2] = { NULL, NULL };
@@ -2519,7 +2519,7 @@ static int aie_config_rs(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 }
 
 static int aie_config_network(struct mtk_aie_dev *fd,
-			      struct aie_enq_info *aie_cfg)
+			      const struct aie_job_params *aie_cfg)
 {
 	u16 conv_width = 0;
 	u16 conv_height = 0;
@@ -2793,7 +2793,7 @@ static int aie_config_network(struct mtk_aie_dev *fd,
 }
 
 static int aie_config_attr_network(struct mtk_aie_dev *fd,
-				   struct aie_enq_info *aie_cfg)
+				   const struct aie_job_params *aie_cfg)
 {
 	bool is_regression_loop = false;
 	void *fd_cfg = NULL;
@@ -2962,7 +2962,7 @@ static int aie_config_attr_network(struct mtk_aie_dev *fd,
 	return 0;
 }
 
-static int aie_config_dram(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
+static int aie_config_dram(struct mtk_aie_dev *fd, const struct aie_job_params *aie_cfg)
 {
 	int ret = -EINVAL;
 
@@ -3129,7 +3129,7 @@ void aie_uninit(struct mtk_aie_dev *fd)
 	kfree(fd->fld_para);
 }
 
-int aie_prepare(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
+int aie_prepare(struct mtk_aie_dev *fd, const struct aie_job_params *aie_cfg)
 {
 	int ret = -EINVAL;
 
@@ -3240,7 +3240,7 @@ int aie_prepare(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 	return ret;
 }
 
-void aie_execute(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
+void aie_execute(struct mtk_aie_dev *fd, const struct aie_job_params *aie_cfg)
 {
 	unsigned int loop_num = 0;
 	unsigned int loop_reg_val = 0;
@@ -3604,7 +3604,8 @@ static signed short aie_refine_s16_value(signed short value)
 }
 
 /* return aie_cfg to user space */
-void aie_get_fd_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
+void aie_get_fd_result(struct mtk_aie_dev *fd, const struct aie_job_params *params,
+		       struct aie_enq_info *aie_cfg)
 {
 	void *fd_pym_result[PYM_NUM] = { NULL, NULL, NULL };
 	unsigned int *pto12 = NULL;
@@ -3615,6 +3616,7 @@ void aie_get_fd_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 	u32 fd_result_hw = 0, fd_result_1_hw = 0;
 	u32 fd_total_num = 0;
 	u32 fd_pyramid_num[PYM_NUM] = { 0, 0, 0 };
+	u16 anchor_x0, anchor_y0, anchor_x1, anchor_y1;
 
 	aie_cfg->sel_mode = fd->base_para->sel_mode;
 	aie_cfg->rotate_degree = fd->base_para->rotate_degree;
@@ -3645,7 +3647,7 @@ void aie_get_fd_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 	tmp_aie_cfg->fd_out.fd_pyramid1_num = fd_pyramid_num[1];
 	tmp_aie_cfg->fd_out.fd_pyramid2_num = fd_pyramid_num[2];
 
-	switch (tmp_aie_cfg->number_of_pyramid) {
+	switch (params->number_of_pyramid) {
 	case 1:
 		fd_pym_result[2] = fd->dma_para->fd_out_hw_va[RPN0_LOOP_NUM][0];
 		break;
@@ -3674,21 +3676,24 @@ void aie_get_fd_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 
 			pto12 = (unsigned int *)fd_pym_result[i] + 12 * j;
 
-			prst->anchor_x0[j] = aie_get_lo16(*(pto12 + 0));
-			prst->anchor_y0[j] = aie_get_hi16(*(pto12 + 0));
-			prst->anchor_x1[j] = aie_get_lo16(*(pto12 + 1));
-			prst->anchor_y1[j] = aie_get_hi16(*(pto12 + 1));
+			anchor_x0 = aie_get_lo16(*(pto12 + 0));
+			anchor_y0 = aie_get_hi16(*(pto12 + 0));
+			anchor_x1 = aie_get_lo16(*(pto12 + 1));
+			anchor_y1 = aie_get_hi16(*(pto12 + 1));
+			prst->anchor_x0[j] = anchor_x0;
+			prst->anchor_y0[j] = anchor_y0;
+			prst->anchor_x1[j] = anchor_x1;
+			prst->anchor_y1[j] = anchor_y1;
 
-			if (prst->anchor_x1[j] == 0 ||
-			    prst->anchor_y1[j] == 0) {
+			if (anchor_x1 == 0 || anchor_y1 == 0) {
 				dev_err(fd->dev,
 					"wrong coordinate: i=%d j=%d M:%d %d %d %d\n",
 					i,
 					j,
-					prst->anchor_x0[j],
-					prst->anchor_x1[j],
-					prst->anchor_y0[j],
-					prst->anchor_y1[j]
+					anchor_x0,
+					anchor_x1,
+					anchor_y0,
+					anchor_y1
 				);
 				goto nothing_out;
 			}
@@ -3801,7 +3806,8 @@ void aie_get_attr_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 	fd->attr_para->r_idx = (fd->attr_para->r_idx + 1) % MAX_ENQUE_FRAME_NUM;
 }
 
-void aie_get_fld_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
+void aie_get_fld_result(struct mtk_aie_dev *fd, const struct aie_job_params *params,
+			struct aie_enq_info *aie_cfg)
 {
 	int i = 0, j = 0;
 	u16 *out_parsing = NULL;
@@ -3811,7 +3817,7 @@ void aie_get_fld_result(struct mtk_aie_dev *fd, struct aie_enq_info *aie_cfg)
 
 	memcpy(fld_rlt, fd->fld_para->fld_output_va[0], sizeof(fld_rlt));
 
-	for (j = 0; j < aie_cfg->fld_face_num; j++) {
+	for (j = 0; j < params->fld_face_num; j++) {
 		out_parsing = (unsigned short *)&fld_rlt[j][0];
 		for (i = 0; i < FLD_CUR_LANDMARK; i++) {
 			aie_cfg->fld_out[j].fld_landmark[i].x = *out_parsing;
