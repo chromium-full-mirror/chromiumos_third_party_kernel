@@ -5,6 +5,7 @@
 
 #include <linux/iopoll.h>
 #include <linux/rpmsg.h>
+#include <asm/barrier.h>
 #include "mdw_cmn.h"
 #include "mdw_rv.h"
 #include "mdw_rv_msg.h"
@@ -427,7 +428,8 @@ static void mdw_rv_dev_init_func(struct work_struct *wk)
 		mrdev->cmd_funcs = &mdw_rv_cmd_func_v3;
 
 	memcpy(mdev->dev_mask, mrdev->dev_mask, sizeof(mrdev->dev_mask));
-	mdev->inited = true;
+	/* Pairs with smp_load_acquire() in mdw_drv_open(). */
+	smp_store_release(&mdev->inited, true);
 	pr_info("%s: late init done\n", __func__);
 }
 

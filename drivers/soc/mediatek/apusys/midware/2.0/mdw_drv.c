@@ -10,6 +10,7 @@
 #include <linux/dma-direct.h>
 #include <linux/rpmsg.h>
 #include <linux/debugfs.h>
+#include <asm/barrier.h>
 
 #include "mdw_cmn.h"
 #include "mdw_mem_dma.h"
@@ -50,16 +51,19 @@ static void mdw_drv_priv_put(struct mdw_fpriv *mpriv)
 
 static int mdw_drv_open(struct inode *inode, struct file *filp)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev;
 	struct mdw_fpriv *mpriv = NULL;
 	int ret = 0;
 
+	/* Pairs with smp_store_release() in mdw_rpmsg_probe(). */
+	mdev = smp_load_acquire(&mdw_dev);
 	if (!mdev) {
 		pr_info("apusys/mdw: apu mdw no dev\n");
 		return -ENODEV;
 	}
 
-	if (mdev->inited == false) {
+	/* Pairs with smp_store_release() in mdw_rv_dev_init_func(). */
+	if (!smp_load_acquire(&mdev->inited)) {
 		pr_info("[warn] %s: apu mdw dev not init", __func__);
 		return -EBUSY;
 	}
@@ -142,6 +146,11 @@ static int mdw_rpmsg_probe(struct rpmsg_device *rpdev)
 
 	pr_info("%s +\n", __func__);
 
+	if (mdw_dev) {
+		pr_info("%s already probe\n", __func__);
+		return -EBUSY;
+	}
+
 	mdev = kzalloc(sizeof(*mdev), GFP_KERNEL);
 	if (!mdev)
 		return -ENOMEM;
@@ -156,7 +165,6 @@ static int mdw_rpmsg_probe(struct rpmsg_device *rpdev)
 	mdev->rpdev = rpdev;
 	mdev->dev = dev;
 	mdev->misc_dev = &mdw_misc_dev;
-	mdw_dev = mdev;
 	dev_set_drvdata(dev, mdev);
 
 	ret = mdw_mem_init(mdev);
@@ -173,6 +181,9 @@ static int mdw_rpmsg_probe(struct rpmsg_device *rpdev)
 	if (ret)
 		goto deinit_dbg;
 
+	/* Pairs with smp_load_acquire() in mdw_drv_open(). */
+	smp_store_release(&mdw_dev, mdev);
+
 	pr_info("%s -\n", __func__);
 
 	goto out;
@@ -184,23 +195,8 @@ deinit_mem:
 	mdw_mem_deinit(mdev);
 delete_mdw_dev:
 	kfree(mdev);
-	mdw_dev = NULL;
 out:
 	return ret;
-}
-
-static void mdw_rpmsg_remove(struct rpmsg_device *rpdev)
-{
-	struct mdw_device *mdev = dev_get_drvdata(&rpdev->dev);
-
-	mdev->dev_funcs->sw_deinit(mdev);
-	mdw_dev_deinit(mdev);
-	mdw_dbg_deinit();
-	mdw_sysfs_deinit(mdev);
-	mdw_mem_deinit(mdev);
-	kfree(mdev);
-	mdw_dev = NULL;
-	pr_info("%s +\n", __func__);
 }
 
 static void create_dbg_root(void)
@@ -223,14 +219,21 @@ static const struct of_device_id mdw_rpmsg_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, mdw_rpmsg_of_match);
 
+/*
+ * The /dev/apusys misc device, exported fences, and debugfs entries reference
+ * mdw_dev without reference counting, and the underlying APU remoteproc does
+ * not support unbind or module removal once secure memory protection is set up.
+ * Disallow unbind and module removal so mdw_dev remains valid for the lifetime
+ * of the driver.
+ */
 static struct rpmsg_driver mdw_rpmsg_driver = {
 	.drv = {
 		.name = "apu-mdw-rpmsg",
 		.owner = THIS_MODULE,
+		.suppress_bind_attrs = true,
 		.of_match_table = mdw_rpmsg_of_match,
 	},
 	.probe = mdw_rpmsg_probe,
-	.remove = mdw_rpmsg_remove,
 };
 
 static int __init mdw_init(void)
@@ -243,14 +246,14 @@ static int __init mdw_init(void)
 	ret = apumem_init();
 	if (ret) {
 		pr_info("failed to register apu mdw mem driver\n");
-		goto out;
+		goto destroy_dbg;
 	}
 
 	pr_info("%s register misc...\n", __func__);
 	ret = misc_register(&mdw_misc_dev);
 	if (ret) {
 		pr_info("failed to register apu mdw misc driver\n");
-		goto out;
+		goto exit_apumem;
 	}
 
 	pr_info("%s register rpmsg...\n", __func__);
@@ -261,23 +264,17 @@ static int __init mdw_init(void)
 	}
 
 	pr_info("%s init done\n", __func__);
-	goto out;
+	return 0;
 
 unregister_misc_dev:
 	misc_deregister(&mdw_misc_dev);
-out:
+exit_apumem:
+	apumem_exit();
+destroy_dbg:
+	destroy_dbg_root();
 	return ret;
 }
 
-static void __exit mdw_exit(void)
-{
-	unregister_rpmsg_driver(&mdw_rpmsg_driver);
-	misc_deregister(&mdw_misc_dev);
-	apumem_exit();
-	destroy_dbg_root();
-}
-
 module_init(mdw_init);
-module_exit(mdw_exit);
 MODULE_DESCRIPTION("APU Middleware Driver");
 MODULE_LICENSE("GPL v2");

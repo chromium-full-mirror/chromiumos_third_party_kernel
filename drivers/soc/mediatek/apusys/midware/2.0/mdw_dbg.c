@@ -18,7 +18,7 @@ static struct mdw_device *mdw_dbg_mdev;
 
 int mdw_dbg_init(struct mdw_device *mdev, struct dentry *dbg_root)
 {
-	mdw_dbg_mdev = mdev;
+	WRITE_ONCE(mdw_dbg_mdev, mdev);
 	mdev->mdw_klog = 0x0;
 
 	/* create debug root */
@@ -33,10 +33,17 @@ int mdw_dbg_init(struct mdw_device *mdev, struct dentry *dbg_root)
 
 void mdw_dbg_deinit(void)
 {
-	mdw_dbg_mdev = NULL;
+	debugfs_remove_recursive(mdw_dbg_root);
+	mdw_dbg_root = NULL;
+	WRITE_ONCE(mdw_dbg_mdev, NULL);
 }
 
 int mdw_check_log_level(int mask)
 {
-	return mdw_dbg_mdev->mdw_klog & mask;
+	struct mdw_device *mdev = READ_ONCE(mdw_dbg_mdev);
+
+	if (!mdev)
+		return 0;
+
+	return mdev->mdw_klog & mask;
 }
