@@ -6,6 +6,7 @@
 #include <linux/arm-smccc.h>
 #include <linux/dma-mapping.h>
 #include <linux/iommu.h>
+#include <linux/module.h>
 #include <linux/of_address.h>
 #include <linux/of_device.h>
 #include <linux/pm_domain.h>
@@ -485,19 +486,6 @@ err_put_device:
 	return ret;
 }
 
-static int mtk_apu_remove(struct platform_device *pdev)
-{
-	struct mtk_apu *apu = platform_get_drvdata(pdev);
-
-	dev_pm_genpd_remove_notifier(&pdev->dev);
-	pm_runtime_put_sync(&pdev->dev);
-	pm_runtime_disable(&pdev->dev);
-
-	rproc_del(apu->rproc);
-
-	return 0;
-}
-
 extern const struct mtk_apu_platdata mt8188_platdata;
 static const struct of_device_id mtk_apu_of_match[] = {
 	{ .compatible = "mediatek,mt8188-apusys-rv", .data = &mt8188_platdata},
@@ -505,15 +493,30 @@ static const struct of_device_id mtk_apu_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, mtk_apu_of_match);
 
+/*
+ * The kernel driver of the MediaTek APU loads the image into a specific
+ * reserved memory area and then protects the memory immediately after the
+ * loading is completed. Once the protection is set up, the kernel cannot
+ * access the memory to prevent non-secure operations.
+ * Hence, we do not support unbind or module removal in this driver because we
+ * cannot probe the APU again once the memory protection has been established,
+ * and stopping the remoteproc tears down rpmsg children whose drivers do not
+ * support dynamic removal.
+ */
 static struct platform_driver mtk_apu_driver = {
 	.probe = mtk_apu_probe,
-	.remove = mtk_apu_remove,
 	.driver = {
 		.name = "mtk-apu",
+		.suppress_bind_attrs = true,
 		.of_match_table = of_match_ptr(mtk_apu_of_match),
 	},
 };
 
-module_platform_driver(mtk_apu_driver);
+static int __init mtk_apu_rproc_init(void)
+{
+	return platform_driver_register(&mtk_apu_driver);
+}
+
+module_init(mtk_apu_rproc_init);
 MODULE_DESCRIPTION("MTK APUSys Driver");
 MODULE_LICENSE("GPL");
