@@ -114,6 +114,29 @@ worker_end:
 	mdp_m2m_process_done(ctx, vb_state);
 }
 
+static struct vb2_v4l2_buffer *mdp_m2m_buf_remove(struct mdp_m2m_ctx *ctx,
+						  unsigned int type)
+{
+	if (V4L2_TYPE_IS_OUTPUT(type))
+		return (struct vb2_v4l2_buffer *)
+			v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
+	else
+		return (struct vb2_v4l2_buffer *)
+			v4l2_m2m_dst_buf_remove(ctx->m2m_ctx);
+}
+
+static void mdp_m2m_return_buffers(struct mdp_m2m_ctx *ctx, unsigned int type,
+				   enum vb2_buffer_state state)
+{
+	struct vb2_v4l2_buffer *vb;
+
+	vb = mdp_m2m_buf_remove(ctx, type);
+	while (vb) {
+		v4l2_m2m_buf_done(vb, state);
+		vb = mdp_m2m_buf_remove(ctx, type);
+	}
+}
+
 static int mdp_m2m_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct mdp_m2m_ctx *ctx = vb2_get_drv_priv(q);
@@ -144,49 +167,38 @@ static int mdp_m2m_start_streaming(struct vb2_queue *q, unsigned int count)
 		if (ret) {
 			dev_err(&ctx->mdp_dev->pdev->dev,
 				"Out of scaling range\n");
-			return ret;
+			goto err_return_buffers;
 		}
 	}
 
 	if (!mdp_m2m_ctx_is_state_set(ctx, MDP_VPU_INIT)) {
 		ret = mdp_vpu_get_locked(ctx->mdp_dev);
 		if (ret)
-			return ret;
+			goto err_return_buffers;
 
 		ret = mdp_vpu_ctx_init(&ctx->vpu, &ctx->mdp_dev->vpu,
 				       MDP_DEV_M2M);
 		if (ret) {
 			dev_err(&ctx->mdp_dev->pdev->dev,
 				"VPU init failed %d\n", ret);
-			return -EINVAL;
+			goto err_return_buffers;
 		}
 		mdp_m2m_ctx_set_state(ctx, MDP_VPU_INIT);
 	}
 
 	return 0;
-}
 
-static struct vb2_v4l2_buffer *mdp_m2m_buf_remove(struct mdp_m2m_ctx *ctx,
-						  unsigned int type)
-{
-	if (V4L2_TYPE_IS_OUTPUT(type))
-		return (struct vb2_v4l2_buffer *)
-			v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
-	else
-		return (struct vb2_v4l2_buffer *)
-			v4l2_m2m_dst_buf_remove(ctx->m2m_ctx);
+err_return_buffers:
+	mdp_m2m_return_buffers(ctx, q->type, VB2_BUF_STATE_QUEUED);
+
+	return ret;
 }
 
 static void mdp_m2m_stop_streaming(struct vb2_queue *q)
 {
 	struct mdp_m2m_ctx *ctx = vb2_get_drv_priv(q);
-	struct vb2_v4l2_buffer *vb;
 
-	vb = mdp_m2m_buf_remove(ctx, q->type);
-	while (vb) {
-		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
-		vb = mdp_m2m_buf_remove(ctx, q->type);
-	}
+	mdp_m2m_return_buffers(ctx, q->type, VB2_BUF_STATE_ERROR);
 }
 
 static int mdp_m2m_queue_setup(struct vb2_queue *q,
