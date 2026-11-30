@@ -8,15 +8,22 @@
 #include <linux/sysfs.h>
 #include <linux/device.h>
 #include <linux/uaccess.h>
+#include <asm/barrier.h>
 
 #include "mdw_cmn.h"
 
 static uint32_t g_sched_plcy_show;
 
+static struct mdw_device *mdw_sysfs_get_dev(void)
+{
+	/* Pairs with smp_store_release() in mdw_rpmsg_probe(). */
+	return smp_load_acquire(&mdw_dev);
+}
+
 static ssize_t reserv_time_remain_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev = mdw_sysfs_get_dev();
 	uint32_t num = 0;
 
 	if (!mdev) {
@@ -33,7 +40,7 @@ static DEVICE_ATTR_RO(reserv_time_remain);
 static ssize_t dsp_task_num_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev = mdw_sysfs_get_dev();
 	uint32_t num = 0;
 
 	if (!mdev) {
@@ -50,7 +57,7 @@ static DEVICE_ATTR_RO(dsp_task_num);
 static ssize_t dla_task_num_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev = mdw_sysfs_get_dev();
 	uint32_t num = 0;
 
 	if (!mdev) {
@@ -67,7 +74,7 @@ static DEVICE_ATTR_RO(dla_task_num);
 static ssize_t dma_task_num_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev = mdw_sysfs_get_dev();
 	uint32_t num = 0;
 
 	if (!mdev) {
@@ -146,7 +153,7 @@ static struct attribute_group mdw_mem_attr_group = {
 static ssize_t ulog_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev = mdw_sysfs_get_dev();
 	uint32_t log_lv = 0;
 
 	if (!mdev) {
@@ -162,7 +169,7 @@ static ssize_t ulog_store(struct device *dev,
 	struct device_attribute *attr, const char *buf,
 	size_t count)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev = mdw_sysfs_get_dev();
 	uint32_t val = 0;
 
 	if (!mdev) {
@@ -182,7 +189,7 @@ static DEVICE_ATTR_RW(ulog);
 static ssize_t klog_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev = mdw_sysfs_get_dev();
 	uint32_t log_lv = 0;
 
 	if (!mdev) {
@@ -198,7 +205,7 @@ static ssize_t klog_store(struct device *dev,
 	struct device_attribute *attr, const char *buf,
 	size_t count)
 {
-	struct mdw_device *mdev = mdw_dev;
+	struct mdw_device *mdev = mdw_sysfs_get_dev();
 	uint32_t val = 0;
 
 	if (!mdev) {

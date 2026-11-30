@@ -13,6 +13,7 @@
 #include "mdw_rv_events.h"
 #include "mdw_mem_rsc.h"
 #include <linux/sched/clock.h>
+#include <asm/barrier.h>
 
 #define MDW_CMD_IPI_TIMEOUT (10*1000) //ms
 
@@ -498,7 +499,8 @@ static void mdw_rv_dev_init_func(struct work_struct *wk)
 	}
 
 	memcpy(mdev->dev_mask, mrdev->dev_mask, sizeof(mrdev->dev_mask));
-	mdev->inited = true;
+	/* Pairs with smp_load_acquire() in mdw_drv_open() / mdw_ext_open(). */
+	smp_store_release(&mdev->inited, true);
 	mdw_drv_info("late init done\n");
 }
 

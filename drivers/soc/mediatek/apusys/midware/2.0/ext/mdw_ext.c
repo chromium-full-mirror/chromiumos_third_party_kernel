@@ -3,6 +3,8 @@
  * Copyright (c) 2023 MediaTek Inc.
  */
 
+#include <asm/barrier.h>
+
 #include "mdw.h"
 #include "mdw_ext.h"
 #include "mdw_ext_cmn.h"
@@ -25,6 +27,17 @@ void mdw_ext_unlock(void)
 
 static int mdw_ext_open(struct inode *inode, struct file *filp)
 {
+	struct mdw_device *mdev;
+
+	/* Pairs with smp_store_release() in mdw_rpmsg_probe(). */
+	mdev = smp_load_acquire(&mdw_dev);
+	if (!mdev || mdev->mdw_ver < 4)
+		return -ENODEV;
+
+	/* Pairs with smp_store_release() in mdw_rv_dev_init_func(). */
+	if (!smp_load_acquire(&mdev->inited))
+		return -EBUSY;
+
 	return 0;
 }
 
@@ -48,42 +61,31 @@ static struct miscdevice mdw_ext_misc_dev = {
 };
 
 //----------------------------------------
-int mdw_ext_init(struct mdw_device *mdw_dev)
+int mdw_ext_init(void)
 {
-	int ret = -EINVAL;
-
-	/* check support ext by version */
-	if (mdw_dev) {
-		if (mdw_dev->mdw_ver < 4) {
-			ret = 0;
-			goto out;
-		}
-	}
-
-	pr_info("%s register misc...\n", __func__);
-	if (misc_register(&mdw_ext_misc_dev)) {
-		pr_info("failed to register apu ext misc driver\n");
-		goto out;
-	}
+	int ret;
 
 	/* alloc ext device */
 	mdw_ext_dev = kzalloc(sizeof(*mdw_ext_dev), GFP_KERNEL);
-	if (mdw_ext_dev == NULL)
-		goto deregister_ext;
+	if (!mdw_ext_dev)
+		return -ENOMEM;
 
 	mdw_ext_dev->misc_dev = &mdw_ext_misc_dev;
 	idr_init(&mdw_ext_dev->ext_ids);
 	mutex_init(&mdw_ext_dev->ext_mtx);
+
+	pr_info("%s register misc...\n", __func__);
+	ret = misc_register(&mdw_ext_misc_dev);
+	if (ret) {
+		pr_info("failed to register apu ext misc driver\n");
+		kfree(mdw_ext_dev);
+		mdw_ext_dev = NULL;
+		return ret;
+	}
+
 	pr_info("%s register misc done\n", __func__);
 
-	ret = 0;
-
-	goto out;
-
-deregister_ext:
-	misc_deregister(&mdw_ext_misc_dev);
-out:
-	return ret;
+	return 0;
 }
 
 void mdw_ext_deinit(void)
@@ -92,5 +94,6 @@ void mdw_ext_deinit(void)
 	if (mdw_ext_dev != NULL) {
 		misc_deregister(&mdw_ext_misc_dev);
 		kfree(mdw_ext_dev);
+		mdw_ext_dev = NULL;
 	}
 }

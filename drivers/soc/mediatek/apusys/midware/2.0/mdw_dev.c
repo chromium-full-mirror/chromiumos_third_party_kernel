@@ -4,6 +4,7 @@
  */
 
 #include <linux/slab.h>
+#include <asm/barrier.h>
 
 #include "mdw_cmn.h"
 #include "mdw_cmd.h"
@@ -125,14 +126,17 @@ void mdw_dev_cmd_delete(struct mdw_fpriv *mpriv, struct mdw_cmd *cmd)
 
 int apusys_register_device(struct apusys_device *adev)
 {
+	struct mdw_device *mdev;
 	uint32_t type = 0;
 
-	if (!mdw_dev) {
+	/* Pairs with smp_store_release() in mdw_rpmsg_probe(). */
+	mdev = smp_load_acquire(&mdw_dev);
+	if (!mdev) {
 		pr_info("[apusys] apu mdw not ready\n");
 		return -ENODEV;
 	}
 
-	if (!mdw_dev->plat_funcs) {
+	if (!mdev->plat_funcs) {
 		pr_info("[apusys] apu mdw not inited\n");
 		return -ENODEV;
 	}
@@ -143,25 +147,29 @@ int apusys_register_device(struct apusys_device *adev)
 		return -EINVAL;
 	}
 
-	if (!mdw_dev->adevs[type])
-		mdw_dev->adevs[type] = adev;
+	if (!mdev->adevs[type])
+		mdev->adevs[type] = adev;
 
-	return mdw_dev->plat_funcs->register_device(adev);
+	return mdev->plat_funcs->register_device(adev);
 }
 EXPORT_SYMBOL_NS(apusys_register_device, MTK_APU_MDW);
 
 int apusys_unregister_device(struct apusys_device *adev)
 {
-	if (!mdw_dev) {
+	struct mdw_device *mdev;
+
+	/* Pairs with smp_store_release() in mdw_rpmsg_probe(). */
+	mdev = smp_load_acquire(&mdw_dev);
+	if (!mdev) {
 		pr_info("[apusys] apu mdw not ready\n");
 		return -ENODEV;
 	}
 
-	if (!mdw_dev->plat_funcs) {
+	if (!mdev->plat_funcs) {
 		pr_info("[apusys] apu mdw not inited\n");
 		return -ENODEV;
 	}
 
-	return mdw_dev->plat_funcs->unregister_device(adev);
+	return mdev->plat_funcs->unregister_device(adev);
 }
 EXPORT_SYMBOL_NS(apusys_unregister_device, MTK_APU_MDW);
