@@ -181,6 +181,7 @@ static int mdp_m2m_start_streaming(struct vb2_queue *q, unsigned int count)
 		if (ret) {
 			dev_err(&ctx->mdp_dev->pdev->dev,
 				"VPU init failed %d\n", ret);
+			mdp_vpu_put_locked(ctx->mdp_dev);
 			goto err_return_buffers;
 		}
 		mdp_m2m_ctx_set_state(ctx, MDP_VPU_INIT);
