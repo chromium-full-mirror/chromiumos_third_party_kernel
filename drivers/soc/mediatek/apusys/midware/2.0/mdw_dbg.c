@@ -111,9 +111,9 @@ int mdw_dbg_init(struct mdw_device *mdev, struct dentry *dbg_root)
 
 	dbg_min_dtime = 0;
 	dbg_max_dtime = 10000;
-	debugfs_create_file("min_dtime", 0644, mdw_dbg_root, mdw_dev, &fops_min_dtime);
-	debugfs_create_file("max_dtime", 0644, mdw_dbg_root, mdw_dev, &fops_max_dtime);
-	debugfs_create_file("min_etime", 0644, mdw_dbg_root, mdw_dev, &fops_min_etime);
+	debugfs_create_file("min_dtime", 0644, mdw_dbg_root, mdev, &fops_min_dtime);
+	debugfs_create_file("max_dtime", 0644, mdw_dbg_root, mdev, &fops_max_dtime);
+	debugfs_create_file("min_etime", 0644, mdw_dbg_root, mdev, &fops_min_etime);
 
 	mdw_dbg_device = debugfs_create_dir("device", mdw_dbg_root);
 
@@ -122,4 +122,7 @@ int mdw_dbg_init(struct mdw_device *mdev, struct dentry *dbg_root)
 
 void mdw_dbg_deinit(void)
 {
+	debugfs_remove_recursive(mdw_dbg_root);
+	mdw_dbg_root = NULL;
+	mdw_dbg_device = NULL;
 }

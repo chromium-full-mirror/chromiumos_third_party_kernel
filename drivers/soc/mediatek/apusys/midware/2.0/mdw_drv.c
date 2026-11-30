@@ -184,11 +184,11 @@ static int mdw_rpmsg_probe(struct rpmsg_device *rpdev)
 	if (ret)
 		goto deinit_mem;
 
-	mdw_dbg_init(mdev, g_dbg_root);
-
 	ret = mdw_dev_init(dev, mdev);
 	if (ret)
-		goto deinit_dbg;
+		goto deinit_sysfs;
+
+	mdw_dbg_init(mdev, g_dbg_root);
 
 	mdw_cmd_history_init(mdev);
 
@@ -200,8 +200,7 @@ static int mdw_rpmsg_probe(struct rpmsg_device *rpdev)
 
 	goto out;
 
-deinit_dbg:
-	mdw_dbg_deinit();
+deinit_sysfs:
 	mdw_sysfs_deinit(mdev);
 deinit_mem:
 	mdw_mem_deinit(mdev);
