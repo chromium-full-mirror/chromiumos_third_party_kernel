@@ -347,7 +347,7 @@ int kbase_dma_fence_wait(struct kbase_jd_atom *katom,
 		struct dma_resv *obj = info->resv_objs[i];
 
 		if (!test_bit(i, info->dma_fence_excl_bitmap)) {
-			err = dma_resv_reserve_shared(obj, 1);
+			err = dma_resv_reserve_fences(obj, 1);
 			if (err) {
 				dev_err(katom->kctx->kbdev->dev,
 					"Error %d reserving space for shared fence.\n", err);
