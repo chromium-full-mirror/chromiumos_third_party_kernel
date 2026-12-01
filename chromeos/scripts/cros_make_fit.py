@@ -400,8 +400,19 @@ def build_fit(args: argparse.Namespace) -> Tuple[bytes, int, int]:
 
     finish_fit(fsw, entries)
 
+    # Work around a pylibfdt bug in dtc 1.6.0 where FdtSw.as_fdt() calls
+    # fdt_finish() without retrying on FDT_ERR_NOSPACE when <4 bytes remain
+    # for the FDT_END terminator.
+    try:
+        fdt = fsw.as_fdt()
+    except libfdt.FdtException as exc:
+        if exc.err != -libfdt.NOSPACE:
+            raise
+        fsw.resize(fsw.totalsize() + 16)
+        fdt = fsw.as_fdt()
+
     # Include the kernel itself in the returned file count
-    return fsw.as_fdt().as_bytearray(), seq + 1, size
+    return fdt.as_bytearray(), seq + 1, size
 
 
 def run_make_fit():
