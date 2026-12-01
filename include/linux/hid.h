@@ -623,6 +623,7 @@ struct hid_device {							/* device report descriptor */
 	__s32 battery_max;
 	__s32 battery_report_type;
 	__s32 battery_report_id;
+	__s32 battery_report_offset;					/* bit offset of the capacity field within its report */
 	__u64 battery_serial_number;
 	__u64 battery_new_serial_number;				/* gather entire updated 64-bit SN here for end of report */
 	char battery_serial_number_str[17];				/* Space for max 16 hex digits */
