@@ -4,6 +4,7 @@
 #include "mt7925.h"
 #include "../dma.h"
 #include "mac.h"
+#include "mcu.h"
 
 int mt7925e_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 			   enum mt76_txq_id qid, struct mt76_wcid *wcid,
@@ -137,6 +138,9 @@ int mt7925e_mac_reset(struct mt792x_dev *dev)
 	err = mt7925_mac_init(dev);
 	if (err)
 		goto out;
+
+	/* the reloaded firmware is back to its default power setting */
+	mt7925_mcu_set_deep_sleep(dev, dev->pm.ds_enable);
 
 	err = __mt7925_start(&dev->phy);
 out:
