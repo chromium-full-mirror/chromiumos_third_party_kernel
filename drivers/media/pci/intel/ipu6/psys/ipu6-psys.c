@@ -1217,6 +1217,8 @@ struct ipu_psys_kcmd *ipu_get_completed_kcmd(struct ipu_psys_fh *fh)
 
 		kcmd = list_first_entry(&kppg->kcmds_finished_list,
 					struct ipu_psys_kcmd, list);
+		/* Unlink under kppg->mutex before any caller can see it again. */
+		list_del_init(&kcmd->list);
 		mutex_unlock(&fh->mutex);
 		mutex_unlock(&kppg->mutex);
 		dev_dbg(dev, "get completed kcmd 0x%p\n", kcmd);
