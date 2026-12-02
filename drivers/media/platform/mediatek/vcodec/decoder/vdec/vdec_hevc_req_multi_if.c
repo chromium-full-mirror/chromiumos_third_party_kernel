@@ -665,11 +665,20 @@ static int vdec_hevc_slice_alloc_mv_buf(struct vdec_hevc_slice_inst *inst,
 		err = mtk_vcodec_mem_alloc(inst->ctx, mem);
 		if (err) {
 			mtk_vdec_err(inst->ctx, "failed to allocate mv buf");
-			return err;
+			goto err_free_mv_buf;
 		}
 	}
 
 	return 0;
+
+err_free_mv_buf:
+	for (i = 0; i < HEVC_MAX_MV_NUM; i++) {
+		mem = &inst->mv_buf[i];
+		if (mem->va)
+			mtk_vcodec_mem_free(inst->ctx, mem);
+		mem->size = 0;
+	}
+	return err;
 }
 
 static void vdec_hevc_slice_free_mv_buf(struct vdec_hevc_slice_inst *inst)
@@ -757,9 +766,9 @@ static int vdec_hevc_slice_setup_lat_buffer(struct vdec_hevc_slice_inst *inst,
 		mtk_vdec_debug(inst->ctx, "- resolution changed -");
 		if (inst->realloc_mv_buf) {
 			err = vdec_hevc_slice_alloc_mv_buf(inst, &inst->ctx->picinfo);
-			inst->realloc_mv_buf = false;
 			if (err)
 				return err;
+			inst->realloc_mv_buf = false;
 		}
 		inst->resolution_changed = false;
 	}
