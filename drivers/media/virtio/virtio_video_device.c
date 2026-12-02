@@ -207,8 +207,6 @@ static int virtio_video_buf_init_guest_pages(struct vb2_buffer *vb)
 	struct virtio_video_device *vvd = to_virtio_vd(stream->video_dev);
 	struct virtio_video *vv = vvd->vv;
 
-	virtio_video_resource_id_get(vv, &resource_id);
-
 	if (vv->supp_non_contig) {
 		for (i = 0; i < vb->num_planes; i++) {
 			sgt[i] = vb2_dma_sg_plane_desc(vb, i);
@@ -251,6 +249,12 @@ static int virtio_video_buf_init_guest_pages(struct vb2_buffer *vb)
 					ents[i].addr, ents[i].length);
 	}
 
+	ret = virtio_video_resource_id_get(vv, &resource_id);
+	if (ret) {
+		kfree(ents);
+		return ret;
+	}
+
 	ret = virtio_video_cmd_resource_create_page(
 		vv, stream->stream_id, resource_id,
 		to_virtio_queue_type(queue_type), vb->num_planes, num_ents,
@@ -282,7 +286,9 @@ static int virtio_video_buf_init_virtio_object(struct vb2_buffer *vb)
 		v4l2_err(&vv->v4l2_dev, "failed to get DMA-buf handle");
 		return ret;
 	}
-	virtio_video_resource_id_get(vv, &resource_id);
+	ret = virtio_video_resource_id_get(vv, &resource_id);
+	if (ret)
+		return ret;
 
 	ret = virtio_video_send_resource_create_object(vb, resource_id, uuid);
 	if (ret) {

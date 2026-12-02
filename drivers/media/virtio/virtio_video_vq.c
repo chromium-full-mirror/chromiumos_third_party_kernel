@@ -30,7 +30,7 @@
 			       + MAX_INLINE_CMD_SIZE		   \
 			       + MAX_INLINE_RESP_SIZE)
 
-void virtio_video_resource_id_get(struct virtio_video *vv, uint32_t *id)
+int virtio_video_resource_id_get(struct virtio_video *vv, uint32_t *id)
 {
 	int handle;
 
@@ -39,7 +39,11 @@ void virtio_video_resource_id_get(struct virtio_video *vv, uint32_t *id)
 	handle = idr_alloc(&vv->resource_idr, NULL, 1, 0, GFP_NOWAIT);
 	spin_unlock(&vv->resource_idr_lock);
 	idr_preload_end();
+	if (handle < 0)
+		return handle;
+
 	*id = handle;
+	return 0;
 }
 
 void virtio_video_resource_id_put(struct virtio_video *vv, uint32_t id)

@@ -339,7 +339,7 @@ void virtio_video_stream_id_activate(struct virtio_video *vv,
 void virtio_video_stream_id_deactivate(struct virtio_video *vv,
 				       struct virtio_video_stream *stream);
 void virtio_video_stream_id_put(struct virtio_video *vv, uint32_t id);
-void virtio_video_resource_id_get(struct virtio_video *vv, uint32_t *id);
+int virtio_video_resource_id_get(struct virtio_video *vv, uint32_t *id);
 void virtio_video_resource_id_put(struct virtio_video *vv, uint32_t id);
 
 int virtio_video_cmd_stream_create(struct virtio_video *vv, uint32_t stream_id,
