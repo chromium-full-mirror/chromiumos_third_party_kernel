@@ -653,6 +653,10 @@ static int vdec_hevc_slice_alloc_mv_buf(struct vdec_hevc_slice_inst *inst,
 	int i, err;
 
 	mtk_v4l2_vdec_dbg(3, inst->ctx, "allocate mv buffer size = 0x%x", buf_sz);
+	/* Earlier CORE jobs may still use the current MV DMA addresses. */
+	if (inst->ctx->msg_queue.wdma_addr.size)
+		vdec_msg_queue_wait_lat_buf_full(&inst->ctx->msg_queue);
+
 	for (i = 0; i < HEVC_MAX_MV_NUM; i++) {
 		mem = &inst->mv_buf[i];
 		if (mem->va)
