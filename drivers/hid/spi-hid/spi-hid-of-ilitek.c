@@ -8,6 +8,12 @@
  * (at your option) any later version.
  */
 
+#include <linux/capability.h>
+#include <linux/cleanup.h>
+#include <linux/lockdep.h>
+#include <linux/uaccess.h>
+#include <asm/unaligned.h>
+
 #include "spi-hid-core.h"
 #include "spi-hid-of-ilitek.h"
 
@@ -594,16 +600,19 @@ int ili_set_bypass_mode(bool mcu)
 
 int ili_ic_func_ctrl_export(const char *name, int ctrl)
 {
-	int ret;
-
 	if (ERR_ALLOC_MEM(ilits)) {
 		ILI_ERR("Failed to allocate ts memory, ilits is NULL.\n");
 		return -ENOMEM;
 	}
 
-	ret = ili_ic_func_ctrl(name, ctrl);
+	/* Top-level entry point: serialize SPI wrapper access with op_lock. */
+	guard(mutex)(&ilits->op_lock);
+	if (!ilits->boot || !ilits->wrapper || !ilits->protocol || !ilits->chip)
+		return -ENODEV;
+	if (atomic_read(&ilits->ice_stat) != DISABLE)
+		return -EBUSY;
 
-	return ret;
+	return ili_ic_func_ctrl(name, ctrl);
 }
 EXPORT_SYMBOL(ili_ic_func_ctrl_export);
 
@@ -2794,13 +2803,24 @@ static int ili_spi_pll_clk_wakeup(void)
 	return 0;
 }
 
+#define ILITEK_SPI_WRAPPER_WDATA_SIZE	128
+#define ILITEK_SPI_WRAPPER_MAX_WLEN	(ILITEK_SPI_WRAPPER_WDATA_SIZE - 4)
+
 static int ili_spi_wrapper(u8 *txbuf, u32 wlen, u8 *rxbuf, u32 rlen, bool spi_irq, bool i2c_irq)
 {
 	int ret = 0;
 	int mode = 0, index = 0;
-	u8 wdata[128] = { 0 };
+	u8 wdata[ILITEK_SPI_WRAPPER_WDATA_SIZE] = { 0 };
 	u8 checksum = 0;
-	bool ice = atomic_read(&ilits->ice_stat);
+	bool ice;
+
+	/*
+	 * Callers must hold op_lock so In-Circuit Emulator (ICE) mode wire
+	 * framing (ice_stat) and shared SPI DMA scratch buffers cannot change
+	 * mid-transfer.
+	 */
+	lockdep_assert_held(&ilits->op_lock);
+	ice = atomic_read(&ilits->ice_stat);
 
 	if (wlen > 0) {
 		if (!txbuf) {
@@ -3037,6 +3057,8 @@ int ilitek_spi_probe(struct spi_device *client)
 	return ret;
 
 err_platform_probe:
+	ilits->boot = false;
+	ilits->wrapper = NULL;
 	kfree(ilits->spi_rx);
 	ilits->spi_rx = NULL;
 err_platform_spirx:
@@ -3049,16 +3071,25 @@ err_platform_trbuf:
 	kfree(ilits->update_buf);
 	ilits->update_buf = NULL;
 err_update_buf:
-	if (ilits) {
-		devm_kfree(&spi->dev, ilits);
-		ilits = NULL;
-	}
+	/*
+	 * Do not devm_kfree(ilits) here: ilits is devm-owned by
+	 * spi_hid_of_ilitek_probe() and holds op_lock and config.ops, which
+	 * spi_hid_of_ilitek_plat_init() and spi-hid-core still reference
+	 * until spi_hid_of_remove() completes.
+	 */
 	return -ENOMEM;
 }
 
 void ilitek_spi_remove(struct spi_device *spi)
 {
 	ILI_INFO("ilitek spi remove");
+
+	if (!ilits)
+		return;
+
+	/* Fail closed so deferred re-init failures cannot pass ioctl gates. */
+	ilits->boot = false;
+	ilits->wrapper = NULL;
 
 	kfree(ilits->spi_rx);
 	ilits->spi_rx = NULL;
@@ -3068,13 +3099,9 @@ void ilitek_spi_remove(struct spi_device *spi)
 	ilits->tr_buf = NULL;
 	kfree(ilits->update_buf);
 	ilits->update_buf = NULL;
-
-	if (ilits) {
-		devm_kfree(&spi->dev, ilits);
-		ilits = NULL;
-	}
 }
 
+#ifdef CONFIG_SPI_HID_OF_ILITEK_MP_IOCTL
 static int ili_tp_data_mode_ctrl(u8 *cmd)
 {
 	int ret = 0;
@@ -3111,20 +3138,49 @@ static int ili_tp_data_mode_ctrl(u8 *cmd)
 	return ret;
 }
 
+#define ILITEK_WRAPPER_HDR_LEN	5	/* int_flag, rlen(be16), wlen(be16) */
+#define ILITEK_SPI_RX_HEADROOM	3	/* opcode + 2-byte non-ICE offset */
+
+/*
+ * /proc/ilitek/ioctl exposes privileged factory MP mode switching and raw SPI
+ * wrapper commands. Because procfs unlocked_ioctl does not enforce FMODE_WRITE
+ * on its own, enforce CAP_SYS_ADMIN and FMODE_WRITE on open, and re-run this
+ * check on every ioctl (re-checking CAP_SYS_ADMIN guards descriptors inherited
+ * or passed across a privilege boundary; FMODE_WRITE is fixed at open time and
+ * retained here as defense in depth).
+ */
+static int ilitek_node_check_access(struct file *filp)
+{
+	if (!ilits)
+		return -ENODEV;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	if (!(filp->f_mode & FMODE_WRITE))
+		return -EACCES;
+
+	return 0;
+}
+
+static int ilitek_node_open(struct inode *inode, struct file *filp)
+{
+	return ilitek_node_check_access(filp);
+}
+
 static long ilitek_node_ioctl(struct file *filp, unsigned int cmd,
 			unsigned long arg)
 {
 	int ret = 0;
-	u8 *szBuf = NULL;
-	static u16 i2c_rw_length;
-	u8 *wrap_rbuf = NULL, wrap_int = 0;
-	u16 wrap_wlen = 0, wrap_rlen = 0;
+	u8 wrap_int = 0;
+	u16 rw_len = 0, wrap_wlen = 0, wrap_rlen = 0;
 	bool spi_irq = false, i2c_irq = false;
+	const size_t max_rlen = min_t(size_t, IOCTL_I2C_BUFF,
+				      SPI_RX_BUF_SIZE - ILITEK_SPI_RX_HEADROOM);
 
-	if (atomic_read(&ilits->tp_reset) == START) {
-		ILI_ERR("ignore request! tp reset atomic is START.\n");
-		return -EINVAL;
-	}
+	ret = ilitek_node_check_access(filp);
+	if (ret)
+		return ret;
 
 	if (_IOC_TYPE(cmd) != ILITEK_IOCTL_MAGIC) {
 		ILI_ERR("The Magic number doesn't match\n");
@@ -3138,118 +3194,194 @@ static long ilitek_node_ioctl(struct file *filp, unsigned int cmd,
 
 	ILI_DBG("cmd = %d\n", _IOC_NR(cmd));
 
-	szBuf = kcalloc(IOCTL_I2C_BUFF, sizeof(u8), GFP_KERNEL);
-	if (ERR_ALLOC_MEM(szBuf)) {
+	u8 *buf __free(kfree) = kcalloc(IOCTL_I2C_BUFF, sizeof(u8), GFP_KERNEL);
+	if (!buf) {
 		ILI_ERR("Failed to allocate mem\n");
-		ret = -ENOMEM;
-		goto out;
+		return -ENOMEM;
 	}
-	switch (cmd) {
-	case ILITEK_IOCTL_I2C_SET_WRITE_LENGTH:
-	case ILITEK_IOCTL_I2C_SET_READ_LENGTH:
-		i2c_rw_length = arg;
-		ILI_INFO("i2c_rw_length=%d\n", i2c_rw_length);
-		break;
-	case ILITEK_IOCTL_TP_MODE_CTRL:
-		if (copy_from_user(szBuf, (u8 *) arg, 12)) {
-			ILI_ERR("Failed to copy data from user space\n");
-			ret = -ENOTTY;
-			break;
-		}
-		ILI_DBG("ioctl: switch fw format = %d\n", szBuf[0]);
-		ret = ili_tp_data_mode_ctrl(szBuf);
-		break;
-	case ILITEK_IOCTL_WRAPPER_RW:
-		ILI_DBG("ioctl: wrapper rw\n");
 
-		if (i2c_rw_length > IOCTL_I2C_BUFF || i2c_rw_length == 0) {
-			ILI_ERR("ERROR! i2c_rw_length is invalid\n");
-			ret = -ENOTTY;
-			break;
+	u8 *wrap_rbuf __free(kfree) = NULL;
+
+	/*
+	 * Serialize all ioctls with platform reset/firmware reload paths via
+	 * op_lock (top-level entry point only; internal helpers never lock).
+	 */
+	scoped_cond_guard(mutex_intr, return -ERESTARTSYS, &ilits->op_lock) {
+		if (atomic_read(&ilits->tp_reset) == START) {
+			ILI_ERR("ignore request! tp reset atomic is START.\n");
+			return -EINVAL;
 		}
 
-		if (copy_from_user(szBuf, (u8 *)arg, i2c_rw_length)) {
-			ILI_ERR("Failed to copy data from user space\n");
-			ret = -ENOTTY;
-			break;
-		}
-
-		wrap_int = szBuf[0];
-		wrap_rlen = (szBuf[1] << 8) | szBuf[2];
-		wrap_wlen = (szBuf[3] << 8) | szBuf[4];
-
-		ILI_DBG("wrap_int = %d, wrap_rlen = %d, wrap_wlen = %d\n",
-					wrap_int, wrap_rlen, wrap_wlen);
-
-		if (wrap_wlen > IOCTL_I2C_BUFF || wrap_rlen > IOCTL_I2C_BUFF) {
-			ILI_ERR("ERROR! R/W len is largn than ioctl buf\n");
-			ret = -ENOTTY;
-			break;
-		}
-
-		if (wrap_rlen > 0) {
-			wrap_rbuf =
-				kcalloc(IOCTL_I2C_BUFF, sizeof(u8), GFP_KERNEL);
-			if (ERR_ALLOC_MEM(wrap_rbuf)) {
-				ILI_ERR("Failed to allocate mem\n");
-				ret = -ENOMEM;
+		switch (cmd) {
+		case ILITEK_IOCTL_I2C_SET_WRITE_LENGTH:
+		case ILITEK_IOCTL_I2C_SET_READ_LENGTH:
+			/*
+			 * Bounds-check arg before narrowing to u16 and storing
+			 * under op_lock so concurrent callers cannot race a
+			 * length update past IOCTL_I2C_BUFF into
+			 * copy_from_user().
+			 */
+			if (arg == 0 || arg > IOCTL_I2C_BUFF) {
+				ILI_ERR("ERROR! ioctl rw length %lu is invalid\n",
+					arg);
+				ret = -EINVAL;
 				break;
 			}
-		}
+			ilits->ioctl_rw_len = (u16)arg;
+			ILI_INFO("ioctl_rw_len=%u\n", ilits->ioctl_rw_len);
+			break;
+		case ILITEK_IOCTL_TP_MODE_CTRL:
+			/*
+			 * Reject mode switches until initial boot FW download
+			 * completes and the SPI wrapper is bound.
+			 */
+			if (!ilits->boot || !ilits->wrapper) {
+				ILI_ERR("ignore mode ctrl before initial FW boot\n");
+				ret = -EBUSY;
+				break;
+			}
+			if (copy_from_user(buf, (void __user *)arg, 12)) {
+				ILI_ERR("Failed to copy data from user space\n");
+				ret = -EFAULT;
+				break;
+			}
+			ILI_DBG("ioctl: switch fw format = %d\n", buf[0]);
+			ret = ili_tp_data_mode_ctrl(buf);
+			break;
+		case ILITEK_IOCTL_WRAPPER_RW:
+			ILI_DBG("ioctl: wrapper rw\n");
 
-		if (wrap_int == 1) {
-			i2c_irq = ON;
-			spi_irq = ON;
-		} else if (wrap_int == 2) {
-			i2c_irq = OFF;
-			spi_irq = OFF;
-		} else {
-			i2c_irq = OFF;
-			spi_irq = (wrap_rlen > 0 ? ON : OFF);
-		}
+			/*
+			 * Never permit WRAPPER_RW before boot completes or
+			 * while ICE mode is enabled: in ICE mode
+			 * ili_spi_wrapper() switches to raw 24-bit
+			 * register/IRAM bus framing (0x82 0x25 addr), which
+			 * must never be reachable from userspace ioctls.
+			 */
+			if (!ilits->boot || !ilits->wrapper ||
+			    atomic_read(&ilits->ice_stat) != DISABLE) {
+				ILI_ERR("wrapper rw rejected: boot=%d ice_stat=%d\n",
+					ilits->boot,
+					atomic_read(&ilits->ice_stat));
+				ret = -EBUSY;
+				break;
+			}
 
-		ILI_DBG("i2c_irq = %d, spi_irq = %d\n", i2c_irq, spi_irq);
+			/*
+			 * Snapshot staged length into a stack local under
+			 * op_lock to eliminate TOCTOU between validation and
+			 * copy_from_user(). Header layout in buf[0..4]:
+			 * int_flag, rlen(be16), wlen(be16).
+			 */
+			rw_len = ilits->ioctl_rw_len;
+			if (rw_len < ILITEK_WRAPPER_HDR_LEN ||
+			    rw_len > IOCTL_I2C_BUFF) {
+				ILI_ERR("ERROR! ioctl_rw_len (%u) is invalid\n",
+					rw_len);
+				ret = -EINVAL;
+				break;
+			}
 
-		ilits->wrapper(szBuf + 5, wrap_wlen, wrap_rbuf, wrap_rlen,
-					spi_irq, i2c_irq);
+			if (copy_from_user(buf, (void __user *)arg, rw_len)) {
+				ILI_ERR("Failed to copy data from user space\n");
+				ret = -EFAULT;
+				break;
+			}
 
-		print_hex_dump(KERN_INFO, "wrap_wbuf: ",
-			DUMP_PREFIX_OFFSET,
-			16,
-			1,
-			szBuf + 5,
-			wrap_wlen,
-			false);
-		print_hex_dump(KERN_INFO, "wrap_rbuf: ",
-			DUMP_PREFIX_OFFSET,
-			16,
-			1,
-			wrap_rbuf,
-			wrap_rlen,
-			false);
+			wrap_int = buf[0];
+			wrap_rlen = get_unaligned_be16(&buf[1]);
+			wrap_wlen = get_unaligned_be16(&buf[3]);
 
-		if (copy_to_user((u8 *)arg, wrap_rbuf, wrap_rlen)) {
-			ILI_ERR("Failed to copy driver ver to user space\n");
+			ILI_DBG("wrap_int = %d, wrap_rlen = %d, wrap_wlen = %d\n",
+				wrap_int, wrap_rlen, wrap_wlen);
+
+			/*
+			 * Payload starts after ILITEK_WRAPPER_HDR_LEN bytes, so
+			 * wrap_wlen must fit within both
+			 * rw_len - ILITEK_WRAPPER_HDR_LEN (preventing slab-OOB
+			 * reads past buf and uncopied trailing bytes) and
+			 * ILITEK_SPI_WRAPPER_MAX_WLEN (preventing silent
+			 * truncation in ili_spi_wrapper()). Also cap wrap_rlen
+			 * against SPI_RX_BUF_SIZE - ILITEK_SPI_RX_HEADROOM for
+			 * duplex SPI read header/offset headroom.
+			 */
+			if (wrap_wlen > rw_len - ILITEK_WRAPPER_HDR_LEN ||
+			    wrap_wlen > ILITEK_SPI_WRAPPER_MAX_WLEN ||
+			    wrap_rlen > max_rlen) {
+				ILI_ERR("ERROR! R/W len out of bounds (r=%u w=%u rw=%u)\n",
+					wrap_rlen, wrap_wlen, rw_len);
+				ret = -EINVAL;
+				break;
+			}
+
+			if (wrap_rlen > 0) {
+				wrap_rbuf = kcalloc(wrap_rlen, sizeof(u8),
+						    GFP_KERNEL);
+				if (!wrap_rbuf) {
+					ILI_ERR("Failed to allocate mem\n");
+					ret = -ENOMEM;
+					break;
+				}
+			}
+
+			if (wrap_int == 1) {
+				i2c_irq = ON;
+				spi_irq = ON;
+			} else if (wrap_int == 2) {
+				i2c_irq = OFF;
+				spi_irq = OFF;
+			} else {
+				i2c_irq = OFF;
+				spi_irq = (wrap_rlen > 0 ? ON : OFF);
+			}
+
+			ILI_DBG("i2c_irq = %d, spi_irq = %d\n",
+				i2c_irq, spi_irq);
+
+			ret = ilits->wrapper(buf + ILITEK_WRAPPER_HDR_LEN,
+					     wrap_wlen, wrap_rbuf, wrap_rlen,
+					     spi_irq, i2c_irq);
+			if (ret < 0) {
+				ILI_ERR("wrapper rw failed, ret = %d\n", ret);
+				if (ret == -1 || ret == DO_SPI_RECOVER)
+					ret = -EIO;
+				break;
+			}
+
+			if (debug_en) {
+				print_hex_dump(KERN_DEBUG, "wrap_wbuf: ",
+					       DUMP_PREFIX_OFFSET, 16, 1,
+					       buf + ILITEK_WRAPPER_HDR_LEN,
+					       wrap_wlen, false);
+				if (wrap_rlen > 0)
+					print_hex_dump(KERN_DEBUG,
+						       "wrap_rbuf: ",
+						       DUMP_PREFIX_OFFSET, 16,
+						       1, wrap_rbuf, wrap_rlen,
+						       false);
+			}
+
+			if (wrap_rlen > 0 &&
+			    copy_to_user((void __user *)arg, wrap_rbuf,
+					 wrap_rlen)) {
+				ILI_ERR("Failed to copy wrapper data to user space\n");
+				ret = -EFAULT;
+			}
+			break;
+		case ILITEK_IOCTL_INTERFACE_GET:
+			buf[0] = 0x01;
+			ILI_INFO("ioctl: get interface is %d\n", buf[0]);
+			if (copy_to_user((void __user *)arg, buf, 1)) {
+				ILI_ERR("Failed to copy data to user space\n");
+				ret = -EFAULT;
+			}
+			break;
+		default:
 			ret = -ENOTTY;
+			break;
 		}
-		break;
-	case ILITEK_IOCTL_INTERFACE_GET:
-		szBuf[0] = 0x01;
-		ILI_INFO("ioctl: get interface is %d\n", szBuf[0]);
-		if (copy_to_user((u8 *) arg, szBuf, 1)) {
-			ILI_ERR("Failed to copy data to user space\n");
-			ret = -ENOTTY;
-		}
-		break;
-	default:
-		ret = -ENOTTY;
-		break;
 	}
 
-	ipio_kfree((void **)&szBuf);
-	ipio_kfree((void **)&wrap_rbuf);
-
-out:
 	return ret;
 }
 
@@ -3263,28 +3395,37 @@ struct ilitek_proc_node  {
 };
 
 static const struct proc_ops proc_ioctl_fops = {
-		.proc_ioctl = ilitek_node_ioctl,
-		.proc_lseek = default_llseek,
+	.proc_open = ilitek_node_open,
+	.proc_ioctl = ilitek_node_ioctl,
+	.proc_lseek = default_llseek,
 };
 
 static struct ilitek_proc_node iliproc[] = {
 	{ "ioctl", NULL, &proc_ioctl_fops, false },
 };
 
-void ili_node_init(void)
+static void ili_node_init(void)
 {
 	int i = 0;
 
 	proc_dir_ilitek = proc_mkdir("ilitek", NULL);
+	if (!proc_dir_ilitek) {
+		ILI_ERR("Failed to create /proc/ilitek directory\n");
+		return;
+	}
 
+	/*
+	 * Create /proc/ilitek/ioctl as 0600 (root read/write only) to prevent
+	 * unprivileged local users from opening the node O_RDONLY and invoking
+	 * procfs unlocked_ioctl.
+	 */
 	for (; i < ARRAY_SIZE(iliproc); i++) {
-		iliproc[i].node = proc_create(
-								iliproc[i].name,
-								0644,
-								proc_dir_ilitek,
-								iliproc[i].fops);
+		iliproc[i].node = proc_create(iliproc[i].name,
+					      0600,
+					      proc_dir_ilitek,
+					      iliproc[i].fops);
 
-		if (iliproc[i].node == NULL) {
+		if (!iliproc[i].node) {
 			iliproc[i].isCreated = false;
 			ILI_ERR("Failed to create %s under /proc\n", iliproc[i].name);
 		} else {
@@ -3294,7 +3435,7 @@ void ili_node_init(void)
 	}
 }
 
-void ili_node_remove(struct ilitek_ts_hid_data *ts)
+static void ili_node_remove(struct ilitek_ts_hid_data *ts)
 {
 	int i = 0;
 
@@ -3314,6 +3455,15 @@ void ili_node_remove(struct ilitek_ts_hid_data *ts)
 
 	ILI_INFO("Remove TP filesystem node.\n");
 }
+#else
+static inline void ili_node_init(void)
+{
+}
+
+static inline void ili_node_remove(struct ilitek_ts_hid_data *ts)
+{
+}
+#endif /* CONFIG_SPI_HID_OF_ILITEK_MP_IOCTL */
 
 /* core.c */
 void ili_tp_reset(void)
@@ -3477,6 +3627,13 @@ int ili_fw_upgrade_handler(void *data)
 {
 	int ret = 0;
 
+	/*
+	 * Firmware download enables ICE mode across the entire IRAM write loop;
+	 * top-level callers must hold op_lock so no concurrent ioctl or reset
+	 * can interleave SPI transactions while ice_stat is ENABLE.
+	 */
+	lockdep_assert_held(&ilits->op_lock);
+
 	atomic_set(&ilits->fw_stat, START);
 
 	ilits->fw_update_stat = FW_STAT_INIT;
@@ -3494,7 +3651,7 @@ int ili_fw_upgrade_handler(void *data)
 	__pm_relax(ilits->ili_upg_wakelock);
 
 	atomic_set(&ilits->fw_stat, END);
-	if (!ilits->boot)
+	if (ret == 0 && !ilits->boot)
 		ilits->boot = true;
 	return ret;
 }
@@ -3719,7 +3876,12 @@ int ili_tddi_init(void)
 
 	ili_update_tp_module_info();
 
-	ili_node_init();
+	/*
+	 * Do not call ili_node_init() here while ice_stat is still ENABLE;
+	 * /proc/ilitek/ioctl (when compiled in) is registered in
+	 * spi_hid_of_ilitek_probe() after core probe succeeds, and removed in
+	 * spi_hid_of_remove() before spi_hid_core_remove() outside op_lock.
+	 */
 
 	ilits->ili_upg_wakelock = wakeup_source_register(NULL, "ili_upg_wakelock");
 	if (!ilits->ili_upg_wakelock)
@@ -3734,8 +3896,6 @@ void ili_dev_remove(void)
 
 	if (!ilits)
 		return;
-
-	ili_node_remove(ilits);
 
 	if (ilits->ili_upg_wakelock) {
 		wakeup_source_unregister(ilits->ili_upg_wakelock);
@@ -3896,6 +4056,8 @@ static int device_reset_request(struct spihid_ops *ops)
 
 static int spi_hid_of_ilitek_assert_reset(struct spihid_ops *ops)
 {
+	/* Serialize reset assertion against in-flight ioctls and FW reloads. */
+	guard(mutex)(&ilits->op_lock);
 	gpiod_set_value(ilits->reset_gpiod, 0);
 	return 0;
 }
@@ -3904,6 +4066,13 @@ static int spi_hid_of_ilitek_deassert_reset(struct spihid_ops *ops)
 {
 	int ret = 0;
 
+	/*
+	 * Top-level entry point (called with or without shid->power_lock):
+	 * hold op_lock across the firmware reload and reset request so no
+	 * concurrent ioctl can observe ice_stat == ENABLE or race SPI
+	 * transfers.
+	 */
+	guard(mutex)(&ilits->op_lock);
 	ilits->actual_tp_mode = P5_X_FW_AP_MODE;
 
 	if (ili_fw_upgrade_handler(NULL) < 0)
@@ -3924,15 +4093,19 @@ static int spi_hid_of_ilitek_plat_init(struct spihid_ops *ops)
 	struct spi_hid_of_ilitek_config *conf = container_of(ops,
 							struct spi_hid_of_ilitek_config,
 							ops);
+
+	/*
+	 * Top-level entry point: serialize initial IC probe/ICE check under
+	 * op_lock. ilitek_plat_remove() does not touch procfs, so calling it
+	 * on error here cannot deadlock with proc_remove().
+	 */
+	guard(mutex)(&ilits->op_lock);
 	ret = ilitek_plat_dev_init(conf->spi);
 	if (ret < 0) {
 		ILI_ERR("Ilitek spi plat probe error, remove registered resources\n");
-		goto err;
+		ilitek_plat_remove();
 	}
 
-	return 0;
-err:
-	ilitek_plat_remove();
 	return ret;
 }
 
@@ -3984,11 +4157,23 @@ static int spi_hid_of_ilitek_probe(struct spi_device *spi)
 	if (!ilits)
 		return -ENOMEM;
 
+	mutex_init(&ilits->op_lock);
 	ilits->dp.spi = spi;
 	ilits->dp.core_probed = false;
 
-	if (spi_hid_of_delayed_probe(ilits->dp.spi) == 0)
+	if (spi_hid_of_delayed_probe(ilits->dp.spi) == 0) {
 		ilits->dp.core_probed = true;
+		/*
+		 * Expose /proc/ilitek/ioctl (if enabled via Kconfig) only after
+		 * core probe succeeds so failed probes never leak a dangling
+		 * procfs entry. On panel-follower devices (e.g. padme),
+		 * spi_hid_core_probe() returns before deferred plat_init() runs,
+		 * so the node can exist before the IC is ready; the ioctl gates
+		 * (boot, wrapper, ice_stat) and fail-closed teardown in
+		 * ilitek_spi_remove() keep it safe.
+		 */
+		ili_node_init();
+	}
 
 	return 0;
 }
@@ -4001,9 +4186,18 @@ static void spi_hid_of_remove(struct spi_device *spi)
 	ilits->dp.spi = NULL;
 
 	if (ilits->dp.core_probed) {
+		/*
+		 * Tear down /proc/ilitek/ioctl BEFORE spi_hid_core_remove() and
+		 * outside op_lock so proc_remove() drains all in-flight ioctls
+		 * cleanly before SPI-HID core state and DMA buffers are freed.
+		 */
+		ili_node_remove(ilits);
 		spi_hid_core_remove(spi);
-		ilitek_plat_remove();
+		scoped_guard(mutex, &ilits->op_lock)
+			ilitek_plat_remove();
 	}
+
+	ilits = NULL;
 }
 
 static const struct of_device_id ilitek_spi_hid_of_match[] = {

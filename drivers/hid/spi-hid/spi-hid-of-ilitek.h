@@ -26,6 +26,7 @@
 #include <linux/gpio.h>
 #include <linux/spi/spi.h>
 #include <linux/firmware.h>
+#include <linux/mutex.h>
 #include <linux/proc_fs.h>
 
 #ifdef CONFIG_OF
@@ -512,6 +513,25 @@ struct ilitek_ts_hid_data {
 	struct ilitek_ic_info *chip;
 	struct ilitek_protocol_info *protocol;
 	spinlock_t irq_spin;
+
+	/*
+	 * Serializes all SPI-HID platform lifecycle hooks, firmware reloads,
+	 * and (when enabled) /proc/ilitek/ioctl handlers.
+	 *
+	 * Lock-ordering DAG:
+	 *   shid->power_lock -> ilits->op_lock -> spi_controller->bus_lock_mutex
+	 *
+	 * Single-layer acquisition rule: acquire op_lock ONLY at top-level
+	 * entry points (plat_init, assert_reset, deassert_reset,
+	 * spi_hid_of_remove, ilitek_node_ioctl, ili_ic_func_ctrl_export).
+	 * Internal helpers assert ownership via lockdep_assert_held() and must
+	 * never recursively acquire op_lock.
+	 */
+	struct mutex op_lock;
+#ifdef CONFIG_SPI_HID_OF_ILITEK_MP_IOCTL
+	/* Transfer length staged by SET_{WRITE,READ}_LENGTH under op_lock. */
+	u16 ioctl_rw_len;
+#endif
 
 	bool boot;
 

@@ -57,6 +57,19 @@ config SPI_HID_OF_ILITEK
 	  will be called spi-hid-of-ilitek. It will also build/depend on
 	  the module spi-hid.
 
+config SPI_HID_OF_ILITEK_MP_IOCTL
+	bool "Ilitek SPI-HID vendor MP test /proc ioctl interface"
+	depends on SPI_HID_OF_ILITEK
+	help
+	  Say Y here only for custom vendor or ODM diagnostic kernels that
+	  require the legacy /proc/ilitek/ioctl interface for Ilitek MP tool
+	  mode switching and privileged SPI wrapper commands. Standard ChromeOS
+	  production and factory images do not use this interface.
+
+	  This interface exposes privileged touch controller mode-switching
+	  and raw SPI passthrough commands and is not upstreamable. Leave this
+	  disabled (N) in production ChromeOS kernels.
+
 config SPI_HID_CORE
 	tristate
 
