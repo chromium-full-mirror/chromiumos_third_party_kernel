@@ -74,10 +74,33 @@ static int sof_ipc4_set_get_kcontrol_data(struct snd_sof_control *scontrol,
 		kfree(scontrol->old_ipc_control_data);
 		scontrol->old_ipc_control_data = NULL;
 		scontrol->old_ipc_control_data_size = 0;
-		/* Send the last known good configuration to firmware */
-		ret = iops->set_get_data(sdev, msg, msg->data_size, set);
-		if (ret < 0)
-			goto unlock;
+
+		/*
+		 * Restoring ipc_control_data overwrites embedded cdata->msg
+		 * with the backup snapshot (data_ptr = NULL, data_size = 0,
+		 * and potentially stale instance_id / param_id). Only re-send
+		 * when a prior payload exists, after repopulating msg, and
+		 * preserve the original failure return value.
+		 */
+		if (scontrol->size >= sizeof(*cdata) + sizeof(struct sof_abi_hdr) &&
+		    cdata->data->size > 0 &&
+		    cdata->data->size <=
+		    scontrol->size - sizeof(*cdata) - sizeof(struct sof_abi_hdr)) {
+			int restore_ret;
+
+			msg->primary &= ~SOF_IPC4_MOD_INSTANCE_MASK;
+			msg->primary |= SOF_IPC4_MOD_INSTANCE(swidget->instance_id);
+			msg->extension = SOF_IPC4_MOD_EXT_MSG_PARAM_ID(cdata->data->type);
+			msg->data_ptr = cdata->data->data;
+			msg->data_size = cdata->data->size;
+
+			/* Send the last known good configuration to firmware */
+			restore_ret = iops->set_get_data(sdev, msg, msg->data_size, set);
+			if (restore_ret < 0)
+				dev_err(scomp->dev,
+					"Failed to restore kcontrol %s: %d\n",
+					scontrol->name, restore_ret);
+		}
 	}
 
 unlock:
