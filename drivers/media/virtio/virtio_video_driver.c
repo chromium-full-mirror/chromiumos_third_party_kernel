@@ -52,37 +52,20 @@ static int virtio_video_query_cap_resp_buf(struct virtio_video *vv, void
 	int ret = 0;
 	int resp_size = vv->max_caps_len;
 
-	/*
-	 * In case of a timeout, we can't free this buffer immediately, because
-	 * the virtqueue will still hold it and an asynchronous request from
-	 * the host can cause it to be dereferenced. Therefore defer freeing it
-	 * to when the driver remove callback is called and ensures there is
-	 * no asynchronous activity anymore.
-	 */
-	*resp_buf = devm_kzalloc(&vv->vdev->dev, vv->max_caps_len, GFP_KERNEL);
-	if (!*resp_buf) {
-		ret = -ENOMEM;
-		goto err;
-	}
+	*resp_buf = kzalloc(vv->max_caps_len, GFP_KERNEL);
+	if (!*resp_buf)
+		return -ENOMEM;
 
-	vv->got_caps = false;
 	ret = virtio_video_query_capability(vv, *resp_buf, resp_size,
 					    queue_type);
 	if (ret) {
 		v4l2_err(&vv->v4l2_dev, "failed to query capability\n");
-		goto err;
-	}
-
-	ret = wait_event_timeout(vv->wq, vv->got_caps, 5 * HZ);
-	if (ret == 0) {
-		v4l2_err(&vv->v4l2_dev, "timed out waiting for get caps\n");
-		ret = -EIO;
-		goto err;
+		kfree(*resp_buf);
+		*resp_buf = NULL;
+		return ret;
 	}
 
 	return 0;
-err:
-	return ret;
 }
 
 static int virtio_video_init(struct virtio_video *vv)
@@ -120,18 +103,17 @@ static int virtio_video_init(struct virtio_video *vv)
 		v4l2_err(&vv->v4l2_dev, "failed to initialize devices\n");
 		goto err_init;
 	}
-	/*
-	 * We can free these safely now, since they were returned back from
-	 * the virtqueue.
-	 */
-	devm_kfree(&vv->vdev->dev, input_resp_buf);
-	devm_kfree(&vv->vdev->dev, output_resp_buf);
+
+	kfree(input_resp_buf);
+	kfree(output_resp_buf);
 
 	return 0;
 
 err_init:
 	v4l2_device_unregister(&vv->v4l2_dev);
 err:
+	kfree(input_resp_buf);
+	kfree(output_resp_buf);
 	return ret;
 };
 
@@ -220,7 +202,6 @@ static int virtio_video_probe(struct virtio_device *vdev)
 
 	virtio_device_ready(vdev);
 	vv->vq_ready = true;
-	vv->got_caps = false;
 
 	INIT_LIST_HEAD(&vv->devices_list);
 

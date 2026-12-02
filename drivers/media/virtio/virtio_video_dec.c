@@ -63,7 +63,6 @@ static void virtio_video_dec_buf_queue(struct vb2_buffer *vb)
 	}
 
 	virtio_vb->queued = true;
-	stream->src_cleared = false;
 	src_vb = v4l2_m2m_src_buf_remove(stream->fh.m2m_ctx);
 }
 
@@ -82,30 +81,20 @@ static int virtio_video_dec_start_streaming(struct vb2_queue *vq,
 static void virtio_video_dec_stop_streaming(struct vb2_queue *vq)
 {
 	int ret, queue_type;
-	bool *cleared;
 	bool is_v4l2_output = V4L2_TYPE_IS_OUTPUT(vq->type);
 	struct virtio_video_stream *stream = vb2_get_drv_priv(vq);
 	struct virtio_video_device *vvd = to_virtio_vd(stream->video_dev);
 	struct virtio_video *vv = vvd->vv;
 	struct vb2_v4l2_buffer *v4l2_vb;
 
-	if (is_v4l2_output) {
-		cleared = &stream->src_cleared;
+	if (is_v4l2_output)
 		queue_type = VIRTIO_VIDEO_QUEUE_TYPE_INPUT;
-	} else {
-		cleared = &stream->dst_cleared;
+	else
 		queue_type = VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
-	}
 
 	ret = virtio_video_cmd_queue_clear(vv, stream, queue_type);
 	if (ret) {
 		v4l2_err(&vv->v4l2_dev, "failed to clear queue\n");
-		return;
-	}
-
-	ret = wait_event_timeout(vv->wq, *cleared, 5 * HZ);
-	if (ret == 0) {
-		v4l2_err(&vv->v4l2_dev, "timed out waiting for queue clear\n");
 		return;
 	}
 

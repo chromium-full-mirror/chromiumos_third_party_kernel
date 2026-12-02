@@ -299,12 +299,9 @@ static int virtio_video_parse_control_levels(struct virtio_video_device *vvd,
 	virtio_format = virtio_video_v4l2_format_to_virtio(fmt->format);
 
 	resp_buf = kzalloc(resp_size, GFP_KERNEL);
-	if (IS_ERR(resp_buf)) {
-		ret = PTR_ERR(resp_buf);
-		goto err;
-	}
+	if (!resp_buf)
+		return -ENOMEM;
 
-	vv->got_control = false;
 	ret = virtio_video_query_control_level(vv, resp_buf, resp_size,
 					       virtio_format);
 	if (ret) {
@@ -312,15 +309,6 @@ static int virtio_video_parse_control_levels(struct virtio_video_device *vvd,
 		goto err;
 	}
 
-	ret = wait_event_timeout(vv->wq, vv->got_control, 5 * HZ);
-	if (ret == 0) {
-		v4l2_err(&vv->v4l2_dev,
-			 "timed out waiting for query level\n");
-		ret = -EIO;
-		goto err;
-	}
-
-	ret = 0;
 	l_resp_buf = (void *)((char *)resp_buf + sizeof(*resp_buf));
 	num_levels = le32_to_cpu(l_resp_buf->num);
 	if (num_levels == 0)
@@ -381,12 +369,9 @@ static int virtio_video_parse_control_profiles(struct virtio_video_device *vvd,
 	resp_size = vv->max_resp_len;
 	virtio_format = virtio_video_v4l2_format_to_virtio(fmt->format);
 	resp_buf = kzalloc(resp_size, GFP_KERNEL);
-	if (IS_ERR(resp_buf)) {
-		ret = PTR_ERR(resp_buf);
-		goto err;
-	}
+	if (!resp_buf)
+		return -ENOMEM;
 
-	vv->got_control = false;
 	ret = virtio_video_query_control_profile(vv, resp_buf, resp_size,
 						 virtio_format);
 	if (ret) {
@@ -394,15 +379,6 @@ static int virtio_video_parse_control_profiles(struct virtio_video_device *vvd,
 		goto err;
 	}
 
-	ret = wait_event_timeout(vv->wq, vv->got_control, 5 * HZ);
-	if (ret == 0) {
-		v4l2_err(&vv->v4l2_dev,
-			 "timed out waiting for query profile\n");
-		ret = -EIO;
-		goto err;
-	}
-
-	ret = 0;
 	p_resp_buf = (void *)((char *)resp_buf + sizeof(*resp_buf));
 	num_profiles = le32_to_cpu(p_resp_buf->num);
 	if (num_profiles == 0)

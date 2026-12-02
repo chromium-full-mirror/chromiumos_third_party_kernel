@@ -20,6 +20,8 @@
 #ifndef _VIRTIO_VIDEO_H
 #define _VIRTIO_VIDEO_H
 
+#include <linux/completion.h>
+#include <linux/kref.h>
 #include <linux/virtio.h>
 #include <linux/virtio_ids.h>
 #include <linux/virtio_config.h>
@@ -86,7 +88,6 @@ struct video_format_info {
 	struct virtio_video_crop crop;
 	uint32_t num_planes;
 	struct video_plane_format plane_format[VIRTIO_VIDEO_MAX_PLANES];
-	bool is_updated;
 };
 
 struct video_control_info {
@@ -96,7 +97,6 @@ struct video_control_info {
 	uint32_t bitrate_peak;
 	uint32_t bitrate_mode;
 	uint32_t prepend_spspps_to_idr;
-	bool is_updated;
 };
 
 struct virtio_video;
@@ -118,6 +118,9 @@ struct virtio_video_vbuffer {
 	void *priv;
 	virtio_video_resp_cb resp_cb;
 
+	struct virtio_video *vv;
+	struct kref ref;
+	struct completion done;
 	struct list_head list;
 };
 
@@ -147,8 +150,6 @@ struct virtio_video {
 
 	uint32_t max_caps_len;
 	uint32_t max_resp_len;
-	bool got_caps;
-	bool got_control;
 
 	bool use_dma_api;
 	bool supp_non_contig;
@@ -204,10 +205,6 @@ struct virtio_video_stream {
 	struct video_format_info in_info;
 	struct video_format_info out_info;
 	struct video_control_info control;
-	bool src_cleared;
-	bool dst_cleared;
-	bool src_destroyed;
-	bool dst_destroyed;
 	struct work_struct work;
 	struct mutex event_mutex;
 };
