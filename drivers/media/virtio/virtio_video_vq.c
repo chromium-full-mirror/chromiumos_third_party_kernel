@@ -49,24 +49,42 @@ void virtio_video_resource_id_put(struct virtio_video *vv, uint32_t id)
 	spin_unlock(&vv->resource_idr_lock);
 }
 
-void virtio_video_stream_id_get(struct virtio_video *vv,
-				struct virtio_video_stream *stream,
-				uint32_t *id)
+int virtio_video_stream_id_get(struct virtio_video *vv, uint32_t *id)
 {
 	int handle;
 
 	mutex_lock(&vv->stream_idr_lock);
-	handle = idr_alloc(&vv->stream_idr, stream, 1, 0, GFP_KERNEL);
+	handle = idr_alloc(&vv->stream_idr, NULL, 1, 0, GFP_KERNEL);
 	mutex_unlock(&vv->stream_idr_lock);
+	if (handle < 0)
+		return handle;
+
 	*id = handle;
+	return 0;
 }
 
-void virtio_video_stream_id_put(struct virtio_video *vv, struct virtio_video_stream *stream)
+void virtio_video_stream_id_activate(struct virtio_video *vv,
+				     struct virtio_video_stream *stream)
+{
+	mutex_lock(&vv->stream_idr_lock);
+	idr_replace(&vv->stream_idr, stream, stream->stream_id);
+	mutex_unlock(&vv->stream_idr_lock);
+}
+
+void virtio_video_stream_id_deactivate(struct virtio_video *vv,
+				       struct virtio_video_stream *stream)
 {
 	mutex_lock(&vv->stream_idr_lock);
 	mutex_lock(&stream->event_mutex);
-	idr_remove(&vv->stream_idr, stream->stream_id);
+	idr_replace(&vv->stream_idr, NULL, stream->stream_id);
 	mutex_unlock(&stream->event_mutex);
+	mutex_unlock(&vv->stream_idr_lock);
+}
+
+void virtio_video_stream_id_put(struct virtio_video *vv, uint32_t id)
+{
+	mutex_lock(&vv->stream_idr_lock);
+	idr_remove(&vv->stream_idr, id);
 	mutex_unlock(&vv->stream_idr_lock);
 }
 
@@ -421,7 +439,7 @@ static void virtio_video_event_cb(struct virtio_video *vv,
 		mutex_unlock(&vv->stream_idr_lock);
 		v4l2_warn(&vv->v4l2_dev, "no stream %u found for event\n",
 			  stream_id);
-		return;
+		goto requeue;
 	}
 	mutex_lock(&stream->event_mutex);
 	mutex_unlock(&vv->stream_idr_lock);
@@ -451,6 +469,7 @@ static void virtio_video_event_cb(struct virtio_video *vv,
 	}
 	mutex_unlock(&stream->event_mutex);
 
+requeue:
 	memset(vbuf->resp_buf, 0, vbuf->resp_size);
 	ret = virtio_video_queue_event_buffer(vv, vbuf);
 	if (ret) {
@@ -519,14 +538,15 @@ int virtio_video_cmd_stream_destroy(struct virtio_video *vv, uint32_t stream_id)
 	struct virtio_video_vbuffer *vbuf;
 	int ret;
 
-	req_p = virtio_video_alloc_req(vv, &vbuf, sizeof(*req_p));
+	req_p = virtio_video_alloc_req_resp_sync(vv, &vbuf, sizeof(*req_p),
+						 sizeof(struct virtio_video_cmd_hdr));
 	if (IS_ERR(req_p))
 		return PTR_ERR(req_p);
 
 	req_p->hdr.type = cpu_to_le32(VIRTIO_VIDEO_CMD_STREAM_DESTROY);
 	req_p->hdr.stream_id = cpu_to_le32(stream_id);
 
-	ret = virtio_video_queue_cmd_buffer(vv, vbuf);
+	ret = virtio_video_queue_cmd_sync(vv, vbuf);
 	virtio_video_put_vbuf(vbuf);
 	return ret;
 }

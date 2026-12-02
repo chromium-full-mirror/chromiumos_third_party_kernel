@@ -1041,6 +1041,22 @@ static void virtio_video_worker(struct work_struct *work)
 	v4l2_m2m_job_finish(vvd->m2m_dev, stream->fh.m2m_ctx);
 }
 
+static void virtio_video_destroy_stream(struct virtio_video *vv,
+					struct virtio_video_stream *stream)
+{
+	int ret;
+
+	ret = virtio_video_cmd_stream_destroy(vv, stream->stream_id);
+	/*
+	 * Keep stream_id reserved (NULL) in stream_idr if STREAM_DESTROY timed
+	 * out or failed, so a subsequent open() cannot reuse the ID while the
+	 * host still owns the stream or before a delayed STREAM_DESTROY
+	 * completes.
+	 */
+	if (!ret)
+		virtio_video_stream_id_put(vv, stream->stream_id);
+}
+
 static int virtio_video_device_open(struct file *file)
 {
 	int ret;
@@ -1080,17 +1096,23 @@ static int virtio_video_device_open(struct file *file)
 
 	get_task_comm(name, current);
 	format = virtio_video_v4l2_format_to_virtio(default_fmt->desc.format);
-	virtio_video_stream_id_get(vv, stream, &stream_id);
-	ret = virtio_video_cmd_stream_create(vv, stream_id, format, name);
+	ret = virtio_video_stream_id_get(vv, &stream_id);
 	if (ret) {
-		v4l2_err(&vv->v4l2_dev, "failed to create stream\n");
-		goto err_stream_create;
+		v4l2_err(&vv->v4l2_dev, "failed to allocate stream id\n");
+		goto err_stream_id;
 	}
 
 	stream->video_dev = video_dev;
 	stream->stream_id = stream_id;
 	stream->state = STREAM_STATE_IDLE;
 	mutex_init(&stream->event_mutex);
+
+	ret = virtio_video_cmd_stream_create(vv, stream_id, format, name);
+	if (ret) {
+		v4l2_err(&vv->v4l2_dev, "failed to create stream\n");
+		virtio_video_stream_id_put(vv, stream_id);
+		goto err_stream_id;
+	}
 
 	ret = virtio_video_cmd_get_params(vv, stream,
 					  VIRTIO_VIDEO_QUEUE_TYPE_INPUT);
@@ -1176,6 +1198,11 @@ static int virtio_video_device_open(struct file *file)
 		goto err_init_m2m_ctx;
 	}
 
+	if (IS_ERR(stream->fh.m2m_ctx)) {
+		ret = PTR_ERR(stream->fh.m2m_ctx);
+		goto err_init_m2m_ctx;
+	}
+
 	v4l2_m2m_set_src_buffered(stream->fh.m2m_ctx, true);
 	v4l2_m2m_set_dst_buffered(stream->fh.m2m_ctx, true);
 	file->private_data = &stream->fh;
@@ -1198,19 +1225,25 @@ static int virtio_video_device_open(struct file *file)
 		v4l2_err(&vv->v4l2_dev, "failed to init controls\n");
 		goto err_init_ctrls;
 	}
+
+	/*
+	 * Publish stream in stream_idr only after fh, m2m_ctx, and controls
+	 * are initialized so eventq callbacks never see a half-initialized
+	 * stream.
+	 */
+	virtio_video_stream_id_activate(vv, stream);
 	return 0;
 
 err_init_ctrls:
-	mutex_lock(video_dev->lock);
-	v4l2_m2m_ctx_release(stream->fh.m2m_ctx);
-	mutex_unlock(video_dev->lock);
-err_init_m2m_ctx:
 	v4l2_fh_del(&stream->fh);
+	mutex_lock(&stream->vq_mutex);
+	v4l2_m2m_ctx_release(stream->fh.m2m_ctx);
+	mutex_unlock(&stream->vq_mutex);
+err_init_m2m_ctx:
 	v4l2_fh_exit(&stream->fh);
 err_stream_get_params:
-	virtio_video_cmd_stream_destroy(vv, stream->stream_id);
-err_stream_create:
-	virtio_video_stream_id_put(vv, stream);
+	virtio_video_destroy_stream(vv, stream);
+err_stream_id:
 	kfree(stream);
 
 	return ret;
@@ -1219,21 +1252,26 @@ err_stream_create:
 static int virtio_video_device_release(struct file *file)
 {
 	struct virtio_video_stream *stream = file2stream(file);
-	struct video_device *video_dev = video_devdata(file);
 	struct virtio_video_device *vvd = video_drvdata(file);
 	struct virtio_video *vv = vvd->vv;
 
+	mutex_lock(&stream->vq_mutex);
+	v4l2_m2m_streamoff(file, stream->fh.m2m_ctx,
+			   V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+	v4l2_m2m_streamoff(file, stream->fh.m2m_ctx,
+			   V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+	mutex_unlock(&stream->vq_mutex);
+
 	cancel_work_sync(&stream->work);
-	virtio_video_stream_id_put(vv, stream);
+	virtio_video_stream_id_deactivate(vv, stream);
+	virtio_video_destroy_stream(vv, stream);
+
+	mutex_lock(&stream->vq_mutex);
+	v4l2_m2m_ctx_release(stream->fh.m2m_ctx);
+	mutex_unlock(&stream->vq_mutex);
 
 	v4l2_fh_del(&stream->fh);
 	v4l2_fh_exit(&stream->fh);
-	mutex_lock(video_dev->lock);
-	v4l2_m2m_ctx_release(stream->fh.m2m_ctx);
-	mutex_unlock(video_dev->lock);
-
-	virtio_video_cmd_stream_destroy(vv, stream->stream_id);
-
 	v4l2_ctrl_handler_free(&stream->ctrl_handler);
 	kfree(stream);
 
