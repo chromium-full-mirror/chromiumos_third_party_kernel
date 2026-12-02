@@ -199,6 +199,9 @@ enum video_stream_state {
 struct virtio_video_stream {
 	uint32_t stream_id;
 	enum video_stream_state state;
+	bool destroyed;
+	bool has_in_resources;
+	bool has_out_resources;
 	struct video_device *video_dev;
 	struct v4l2_fh fh;
 	struct mutex vq_mutex;
@@ -241,6 +244,19 @@ virtio_video_mem_ops(struct virtio_video *vv)
 		return &vb2_dma_sg_memops;
 	else
 		return &vb2_dma_contig_memops;
+}
+
+static inline unsigned int
+virtio_video_io_modes(struct virtio_video *vv)
+{
+	unsigned int io_modes = 0;
+
+	if (virtio_has_feature(vv->vdev, VIRTIO_VIDEO_F_RESOURCE_GUEST_PAGES))
+		io_modes |= VB2_MMAP;
+	if (virtio_has_feature(vv->vdev, VIRTIO_VIDEO_F_RESOURCE_VIRTIO_OBJECT))
+		io_modes |= VB2_DMABUF;
+
+	return io_modes;
 }
 
 static inline struct virtio_video_device *
@@ -402,8 +418,6 @@ int virtio_video_g_fmt(struct file *file, void *fh, struct v4l2_format *f);
 int virtio_video_s_fmt(struct file *file, void *fh, struct v4l2_format *f);
 int virtio_video_try_fmt(struct virtio_video_stream *stream,
 			 struct v4l2_format *f);
-int virtio_video_reqbufs(struct file *file, void *priv,
-			 struct v4l2_requestbuffers *rb);
 int virtio_video_subscribe_event(struct v4l2_fh *fh,
 				 const struct v4l2_event_subscription *sub);
 int virtio_video_update_params(struct virtio_video *vv,

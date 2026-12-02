@@ -27,14 +27,43 @@
 #include "virtio_video_dec.h"
 #include "virtio_video_enc.h"
 
+static bool *virtio_video_has_resources(struct virtio_video_stream *stream,
+					enum v4l2_buf_type type)
+{
+	if (V4L2_TYPE_IS_OUTPUT(type))
+		return &stream->has_in_resources;
+
+	return &stream->has_out_resources;
+}
+
+static void virtio_video_destroy_resources(struct virtio_video *vv,
+					   struct virtio_video_stream *stream,
+					   enum v4l2_buf_type type)
+{
+	bool *has_resources = virtio_video_has_resources(stream, type);
+	int ret;
+
+	if (!*has_resources || stream->destroyed)
+		return;
+
+	*has_resources = false;
+	ret = virtio_video_cmd_resource_destroy_all(vv, stream,
+						    to_virtio_queue_type(type));
+	if (ret)
+		v4l2_warn(&vv->v4l2_dev, "failed to destroy resources\n");
+}
+
 int virtio_video_queue_setup(struct vb2_queue *vq, unsigned int *num_buffers,
 			     unsigned int *num_planes, unsigned int sizes[],
 			     struct device *alloc_devs[])
 {
-	int i;
+	int i, ret;
 	struct virtio_video_stream *stream = vb2_get_drv_priv(vq);
+	struct virtio_video_device *vvd = to_virtio_vd(stream->video_dev);
+	struct virtio_video *vv = vvd->vv;
 	struct video_format_info *p_info;
 	const struct v4l2_format_info *v4l2_info;
+	uint32_t queue_type, mem_type, prev_resource_type;
 
 	if (*num_planes)
 		return 0;
@@ -63,6 +92,32 @@ int virtio_video_queue_setup(struct vb2_queue *vq, unsigned int *num_buffers,
 
 		for (i = 0; i < p_info->num_planes; i++)
 			sizes[i] = p_info->plane_format[i].plane_size;
+	}
+
+	/*
+	 * Inform the host of the queue's memory type before vb2 allocates
+	 * buffers and invokes .buf_init. Skip if buffers are already allocated
+	 * (e.g. when vb2_core_reqbufs() re-invokes queue_setup after a partial
+	 * allocation).
+	 */
+	if (vq->bufs[0])
+		return 0;
+
+	/*
+	 * Ensure any leftover host resources (e.g. from a DMABUF queue freed
+	 * without invoking .buf_cleanup) are destroyed before reconfiguring
+	 * the queue memory type.
+	 */
+	virtio_video_destroy_resources(vv, stream, vq->type);
+
+	queue_type = to_virtio_queue_type(vq->type);
+	mem_type = to_virtio_mem_type(vq->memory);
+	prev_resource_type = p_info->resource_type;
+	p_info->resource_type = mem_type;
+	ret = virtio_video_cmd_set_params(vv, stream, p_info, queue_type);
+	if (ret) {
+		p_info->resource_type = prev_resource_type;
+		return ret;
 	}
 
 	return 0;
@@ -208,6 +263,7 @@ static int virtio_video_buf_init_guest_pages(struct vb2_buffer *vb)
 	}
 
 	virtio_vb->resource_id = resource_id;
+	*virtio_video_has_resources(stream, queue_type) = true;
 
 	return 0;
 }
@@ -234,13 +290,24 @@ static int virtio_video_buf_init_virtio_object(struct vb2_buffer *vb)
 		return ret;
 	}
 
+	*virtio_video_has_resources(stream, vb->vb2_queue->type) = true;
+
 	return 0;
 }
 
 int virtio_video_buf_init(struct vb2_buffer *vb)
 {
 	struct vb2_queue *queue = vb->vb2_queue;
+	struct virtio_video_stream *stream = vb2_get_drv_priv(queue);
+	struct virtio_video_buffer *virtio_vb = to_virtio_vb(vb);
+	struct virtio_video_device *vvd = to_virtio_vd(stream->video_dev);
+	struct virtio_video *vv = vvd->vv;
 	int mem_type = to_virtio_mem_type(queue->memory);
+
+	if (virtio_vb->resource_id) {
+		virtio_video_resource_id_put(vv, virtio_vb->resource_id);
+		virtio_vb->resource_id = 0;
+	}
 
 	switch (mem_type) {
 	case VIRTIO_VIDEO_MEM_TYPE_GUEST_PAGES:
@@ -307,13 +374,20 @@ int virtio_video_buf_prepare(struct vb2_buffer *vb)
 
 void virtio_video_buf_cleanup(struct vb2_buffer *vb)
 {
-	struct virtio_video_stream *stream = vb2_get_drv_priv(vb->vb2_queue);
+	struct vb2_queue *vq = vb->vb2_queue;
+	struct virtio_video_stream *stream = vb2_get_drv_priv(vq);
 	struct virtio_video_buffer *virtio_vb = to_virtio_vb(vb);
 	struct virtio_video_device *vvd = to_virtio_vd(stream->video_dev);
 	struct virtio_video *vv = vvd->vv;
 
 	virtio_video_cb_cancel_buf(vv, virtio_vb);
-	virtio_video_resource_id_put(vv, virtio_vb->resource_id);
+	if (virtio_vb->resource_id) {
+		virtio_video_resource_id_put(vv, virtio_vb->resource_id);
+		virtio_vb->resource_id = 0;
+	}
+
+	if (vb->state != VB2_BUF_STATE_PREPARING)
+		virtio_video_destroy_resources(vv, stream, vq->type);
 }
 
 void virtio_video_stop_streaming(struct vb2_queue *vq)
@@ -749,66 +823,6 @@ int virtio_video_try_fmt(struct virtio_video_stream *stream,
 	return 0;
 }
 
-static int virtio_video_queue_free(struct virtio_video *vv,
-			  struct virtio_video_stream *stream,
-			  enum v4l2_buf_type type)
-{
-	int ret;
-	uint32_t queue_type = to_virtio_queue_type(type);
-
-	ret = virtio_video_cmd_resource_destroy_all(vv, stream,
-						    queue_type);
-	if (ret)
-		v4l2_warn(&vv->v4l2_dev,
-			  "failed to destroy resources\n");
-
-	return ret;
-}
-
-int virtio_video_reqbufs(struct file *file, void *priv,
-			 struct v4l2_requestbuffers *rb)
-{
-	struct virtio_video_stream *stream = file2stream(file);
-	struct v4l2_m2m_ctx *m2m_ctx = stream->fh.m2m_ctx;
-	struct vb2_queue *vq = v4l2_m2m_get_vq(m2m_ctx, rb->type);
-	struct virtio_video_device *vvd = video_drvdata(file);
-	struct virtio_video *vv = vvd->vv;
-	struct video_format_info *params;
-	uint32_t queue_type = to_virtio_queue_type(vq->type);
-	uint32_t mem_type = to_virtio_mem_type(rb->memory);
-	int ret;
-
-	/* Check that the host supports the requested memory type */
-	if ((mem_type == VIRTIO_VIDEO_MEM_TYPE_GUEST_PAGES &&
-	     !virtio_has_feature(vv->vdev,
-				 VIRTIO_VIDEO_F_RESOURCE_GUEST_PAGES)) ||
-	    (mem_type == VIRTIO_VIDEO_MEM_TYPE_VIRTIO_OBJECT &&
-	     !virtio_has_feature(vv->vdev,
-				 VIRTIO_VIDEO_F_RESOURCE_VIRTIO_OBJECT)))
-		return -EINVAL;
-
-	if (rb->count == 0) {
-		virtio_video_queue_free(vvd->vv, stream, vq->type);
-	} else {
-		/*
-		 * The memory type of the queue has been set, inform the host.
-		 * This needs to be done before calling v4l2_m2m_reqbufs() as it may
-		 * start creating host resources immediately, and we need the memory
-		 * type to be the correct one when that happens.
-		 */
-		if (queue_type == VIRTIO_VIDEO_QUEUE_TYPE_INPUT)
-			params = &stream->in_info;
-		else
-			params = &stream->out_info;
-		params->resource_type = mem_type;
-		ret = virtio_video_cmd_set_params(vv, stream, params, queue_type);
-		if (ret)
-			return ret;
-	}
-
-	return v4l2_m2m_reqbufs(file, m2m_ctx, rb);
-}
-
 int virtio_video_subscribe_event(struct v4l2_fh *fh,
 				 const struct v4l2_event_subscription *sub)
 {
@@ -1101,6 +1115,7 @@ static void virtio_video_destroy_stream(struct virtio_video *vv,
 	int ret;
 
 	ret = virtio_video_cmd_stream_destroy(vv, stream->stream_id);
+	stream->destroyed = true;
 	/*
 	 * Keep stream_id reserved (NULL) in stream_idr if STREAM_DESTROY timed
 	 * out or failed, so a subsequent open() cannot reuse the ID while the

@@ -255,7 +255,7 @@ int virtio_video_enc_init_queues(void *priv, struct vb2_queue *src_vq,
 	struct device *dev = vv->v4l2_dev.dev;
 
 	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
-	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
+	src_vq->io_modes = virtio_video_io_modes(vv);
 	src_vq->drv_priv = stream;
 	src_vq->buf_struct_size = sizeof(struct virtio_video_buffer);
 	src_vq->ops = &virtio_video_enc_qops;
@@ -271,7 +271,7 @@ int virtio_video_enc_init_queues(void *priv, struct vb2_queue *src_vq,
 		return ret;
 
 	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
+	dst_vq->io_modes = virtio_video_io_modes(vv);
 	dst_vq->drv_priv = stream;
 	dst_vq->buf_struct_size = sizeof(struct virtio_video_buffer);
 	dst_vq->ops = &virtio_video_enc_qops;
@@ -629,7 +629,7 @@ static const struct v4l2_ioctl_ops virtio_video_enc_ioctl_ops = {
 	.vidioc_g_selection = virtio_video_g_selection,
 	.vidioc_s_selection = virtio_video_s_selection,
 
-	.vidioc_reqbufs		= virtio_video_reqbufs,
+	.vidioc_reqbufs		= v4l2_m2m_ioctl_reqbufs,
 	.vidioc_querybuf	= v4l2_m2m_ioctl_querybuf,
 	.vidioc_qbuf		= v4l2_m2m_ioctl_qbuf,
 	.vidioc_dqbuf		= v4l2_m2m_ioctl_dqbuf,

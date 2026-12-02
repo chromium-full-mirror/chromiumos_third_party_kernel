@@ -155,6 +155,12 @@ static int virtio_video_probe(struct virtio_device *vdev)
 
 	init_waitqueue_head(&vv->wq);
 
+	if (!virtio_video_io_modes(vv)) {
+		dev_err(dev, "no supported resource memory type\n");
+		ret = -EINVAL;
+		goto err_vqs;
+	}
+
 	if (virtio_has_feature(vdev, VIRTIO_VIDEO_F_RESOURCE_NON_CONTIG))
 		vv->supp_non_contig = true;
 
