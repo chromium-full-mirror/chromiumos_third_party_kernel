@@ -62,7 +62,6 @@ static void virtio_video_dec_buf_queue(struct vb2_buffer *vb)
 		return;
 	}
 
-	virtio_vb->queued = true;
 	src_vb = v4l2_m2m_src_buf_remove(stream->fh.m2m_ctx);
 }
 
@@ -78,37 +77,6 @@ static int virtio_video_dec_start_streaming(struct vb2_queue *vq,
 	return 0;
 }
 
-static void virtio_video_dec_stop_streaming(struct vb2_queue *vq)
-{
-	int ret, queue_type;
-	bool is_v4l2_output = V4L2_TYPE_IS_OUTPUT(vq->type);
-	struct virtio_video_stream *stream = vb2_get_drv_priv(vq);
-	struct virtio_video_device *vvd = to_virtio_vd(stream->video_dev);
-	struct virtio_video *vv = vvd->vv;
-	struct vb2_v4l2_buffer *v4l2_vb;
-
-	if (is_v4l2_output)
-		queue_type = VIRTIO_VIDEO_QUEUE_TYPE_INPUT;
-	else
-		queue_type = VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
-
-	ret = virtio_video_cmd_queue_clear(vv, stream, queue_type);
-	if (ret) {
-		v4l2_err(&vv->v4l2_dev, "failed to clear queue\n");
-		return;
-	}
-
-	for (;;) {
-		if (is_v4l2_output)
-			v4l2_vb = v4l2_m2m_src_buf_remove(stream->fh.m2m_ctx);
-		else
-			v4l2_vb = v4l2_m2m_dst_buf_remove(stream->fh.m2m_ctx);
-		if (!v4l2_vb)
-			break;
-		v4l2_m2m_buf_done(v4l2_vb, VB2_BUF_STATE_ERROR);
-	}
-}
-
 static const struct vb2_ops virtio_video_dec_qops = {
 	.queue_setup	 = virtio_video_queue_setup,
 	.buf_init	 = virtio_video_buf_init,
@@ -116,7 +84,7 @@ static const struct vb2_ops virtio_video_dec_qops = {
 	.buf_cleanup	 = virtio_video_buf_cleanup,
 	.buf_queue	 = virtio_video_dec_buf_queue,
 	.start_streaming = virtio_video_dec_start_streaming,
-	.stop_streaming  = virtio_video_dec_stop_streaming,
+	.stop_streaming  = virtio_video_stop_streaming,
 	.wait_prepare	 = vb2_ops_wait_prepare,
 	.wait_finish	 = vb2_ops_wait_finish,
 };

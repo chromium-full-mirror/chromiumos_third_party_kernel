@@ -54,38 +54,17 @@ static int virtio_video_enc_start_streaming(struct vb2_queue *vq,
 
 static void virtio_video_enc_stop_streaming(struct vb2_queue *vq)
 {
-	int ret, queue_type;
-	bool is_v4l2_output = V4L2_TYPE_IS_OUTPUT(vq->type);
 	struct virtio_video_stream *stream = vb2_get_drv_priv(vq);
 	struct virtio_video_device *vvd = to_virtio_vd(stream->video_dev);
-	struct virtio_video *vv = vvd->vv;
-	struct vb2_v4l2_buffer *v4l2_vb;
 
-	if (is_v4l2_output)
-		queue_type = VIRTIO_VIDEO_QUEUE_TYPE_INPUT;
-	else
-		queue_type = VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
+	virtio_video_stop_streaming(vq);
 
-	ret = virtio_video_cmd_queue_clear(vv, stream, queue_type);
-	if (ret) {
-		v4l2_err(&vv->v4l2_dev, "failed to clear queue\n");
-		return;
-	}
-
-	for (;;) {
-		if (is_v4l2_output)
-			v4l2_vb = v4l2_m2m_src_buf_remove(stream->fh.m2m_ctx);
-		else
-			v4l2_vb = v4l2_m2m_dst_buf_remove(stream->fh.m2m_ctx);
-		if (!v4l2_vb)
-			break;
-		v4l2_m2m_buf_done(v4l2_vb, VB2_BUF_STATE_ERROR);
-	}
-
-	if (is_v4l2_output)
+	if (V4L2_TYPE_IS_OUTPUT(vq->type))
 		stream->state = STREAM_STATE_STOPPED;
 	else
 		stream->state = STREAM_STATE_RESET;
+
+	wake_up(&vvd->vv->wq);
 }
 
 static const struct vb2_ops virtio_video_enc_qops = {
@@ -356,20 +335,44 @@ static int virtio_video_encoder_cmd(struct file *file, void *fh,
 			goto unlock;
 		}
 
-		/* Drain request can not be started if not all buffers from
+		/*
+		 * Drain request can not be started if not all buffers from
 		 * v4l2_m2m source queue have been placed on virtqueue already,
 		 * therefore if there are still buffers that need to be
 		 * processed, drain call must wait until virtio_video_worker
 		 * finish placing them.
+		 *
+		 * Drop event_mutex while acquiring src_vq->lock and waiting so
+		 * lock order stays vq_mutex -> cb_running -> event_mutex.
 		 */
+		mutex_unlock(&stream->event_mutex);
 		mutex_lock(src_vq->lock);
+		if (!vb2_is_streaming(src_vq) || !vb2_is_streaming(dst_vq)) {
+			mutex_unlock(src_vq->lock);
+			return 0;
+		}
 		if (v4l2_m2m_next_src_buf(stream->fh.m2m_ctx) != NULL) {
 			vv->v4l2_m2m_src_queue_empty = false;
 			mutex_unlock(src_vq->lock);
-			wait_event(vv->wq, vv->v4l2_m2m_src_queue_empty);
+			wait_event(vv->wq,
+				   vv->v4l2_m2m_src_queue_empty ||
+				   stream->state == STREAM_STATE_STOPPED ||
+				   stream->state == STREAM_STATE_RESET);
 		} else {
 			mutex_unlock(src_vq->lock);
 		}
+		mutex_lock(&stream->event_mutex);
+
+		if (!vb2_is_streaming(src_vq) || !vb2_is_streaming(dst_vq) ||
+		    stream->state == STREAM_STATE_STOPPED ||
+		    stream->state == STREAM_STATE_RESET)
+			goto unlock;
+
+		if (stream->state == STREAM_STATE_DRAIN) {
+			ret = -EBUSY;
+			goto unlock;
+		}
+
 		ret = virtio_video_cmd_stream_drain(vv, stream->stream_id);
 		if (ret) {
 			v4l2_err(&vv->v4l2_dev, "failed to drain stream\n");
