@@ -1572,7 +1572,7 @@
 				dynamic-coefficient = <1427>;
 				static-coefficient = <118279>;
 				thermal-zone = "soc_max";
-				ts = <6 (-238) 20283 32499>;
+				ts = <32499 20283 (-238) 6>;
 			};
 			power-model@1 {
 				compatible = "arm,mali-tnax-power-model";
