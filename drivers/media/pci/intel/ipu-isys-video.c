@@ -488,6 +488,10 @@ static int vidioc_s_fmt_vid_cap_mplane(struct file *file, void *fh,
 	if (av->aq.vbq.streaming)
 		return -EBUSY;
 
+	/* Queued buffers are size-checked against the format only once, at QBUF. */
+	if (vb2_is_busy(&av->aq.vbq))
+		return -EBUSY;
+
 	av->pfmt = av->try_fmt_vid_mplane(av, &f->fmt.pix_mp);
 	av->mpix = f->fmt.pix_mp;
 
