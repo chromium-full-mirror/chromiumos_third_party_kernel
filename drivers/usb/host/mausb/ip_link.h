@@ -10,6 +10,7 @@
 #include <linux/inet.h>
 #include <linux/list.h>
 #include <linux/miscdevice.h>
+#include <linux/spinlock.h>
 #include <linux/workqueue.h>
 
 #define MAUSB_LINK_BUFF_SIZE	16777216
@@ -44,7 +45,9 @@ struct mausb_ip_recv_ctx {
 };
 
 struct mausb_ip_ctx {
+	spinlock_t		lock; /* Protects client_socket and closing */
 	struct socket		*client_socket;
+	bool			closing;
 	union {
 		struct sockaddr_in sa_in;
 #if IS_ENABLED(CONFIG_IPV6)
@@ -80,6 +83,10 @@ int mausb_init_ip_ctx(struct mausb_ip_ctx **ip_ctx,
 					   int status, void *data),
 		      enum mausb_channel channel);
 int mausb_ip_disconnect(struct mausb_ip_ctx *ip_ctx);
+/*
+ * Callers must externally serialize mausb_ip_send() against
+ * mausb_destroy_ip_ctx() (e.g., via the ordered dev->workq).
+ */
 int mausb_ip_send(struct mausb_ip_ctx *ip_ctx,
 		  struct mausb_kvec_data_wrapper *wrapper);
 
