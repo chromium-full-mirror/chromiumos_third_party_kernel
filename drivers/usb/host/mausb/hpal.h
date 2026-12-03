@@ -115,6 +115,7 @@ struct mausb_device {
 	atomic_t	  unresponsive_client;
 
 	atomic_t	  num_of_usb_devices;
+	bool		  disconnecting; /* Protected by mhcd->lock */
 };
 
 struct mausb_urb_ctx *mausb_find_urb_in_tree(struct urb *urb);
