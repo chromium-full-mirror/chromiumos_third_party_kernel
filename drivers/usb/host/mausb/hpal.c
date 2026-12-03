@@ -1150,24 +1150,30 @@ static void mausb_execute_urb_dequeue(struct work_struct *dequeue_work)
 	struct mausb_endpoint_ctx *ep_ctx;
 	struct mausb_device	  *ma_dev;
 	struct mausb_event	  mausb_event;
+	u16 ep_handle;
+	u16 dev_handle;
 	int status = 0;
 
-	ep_ctx = urb->ep->hcpriv;
+	ep_ctx = mausb_get_ep_ctx(urb->ep);
+	if (!ep_ctx)
+		goto complete_urb;
+
 	ma_dev = ep_ctx->ma_dev;
+	ep_handle = READ_ONCE(ep_ctx->ep_handle);
+	dev_handle = ep_ctx->dev_handle;
 
 	if (atomic_read(&ma_dev->unresponsive_client)) {
 		dev_err(mausb_host_dev.this_device, "Client is not responsive anymore - finish urb immediately urb=%p, ep_handle=%#x, dev_handle=%#x",
-			urb, ep_ctx->ep_handle, ep_ctx->dev_handle);
+			urb, ep_handle, dev_handle);
 		goto complete_urb;
 	}
 
 	dev_vdbg(mausb_host_dev.this_device, "urb=%p, ep_handle=%#x, dev_handle=%#x",
-		 urb, ep_ctx->ep_handle, ep_ctx->dev_handle);
+		 urb, ep_handle, dev_handle);
 
 	if (!usb_endpoint_xfer_isoc(&urb->ep->desc)) {
-		status = mausb_canceltransfer_event_to_user(ep_ctx->ma_dev,
-							    ep_ctx->dev_handle,
-							    ep_ctx->ep_handle,
+		status = mausb_canceltransfer_event_to_user(ma_dev, dev_handle,
+							    ep_handle,
 							    (uintptr_t)urb);
 		if (status < 0)
 			goto complete_urb;
@@ -1181,13 +1187,13 @@ static void mausb_execute_urb_dequeue(struct work_struct *dequeue_work)
 	mausb_event.data.transfer_type =
 				mausb_transfer_type_from_usb(&urb->ep->desc);
 	mausb_event.data.device_id     = ma_dev->id;
-	mausb_event.data.ep_handle     = ep_ctx->ep_handle;
+	mausb_event.data.ep_handle     = ep_handle;
 	mausb_event.data.urb	       = (uintptr_t)urb;
 	mausb_event.data.direction     = (usb_urb_dir_in(urb) ?
 						MAUSB_DATA_MSG_DIRECTION_IN :
 						MAUSB_DATA_MSG_DIRECTION_OUT);
 
-	status = mausb_enqueue_event_to_user(ep_ctx->ma_dev, &mausb_event);
+	status = mausb_enqueue_event_to_user(ma_dev, &mausb_event);
 	if (status < 0) {
 		dev_alert(mausb_host_dev.this_device, "Failed to enqueue event to user-space ep_handle=%#x, status=%d",
 			  mausb_event.data.ep_handle, status);
@@ -1200,9 +1206,11 @@ static void mausb_execute_urb_dequeue(struct work_struct *dequeue_work)
 		goto complete_urb;
 	}
 
+	mausb_put_ep_ctx(ep_ctx);
 	return;
 
 complete_urb:
+	mausb_put_ep_ctx(ep_ctx);
 
 	/* Deallocate urb_ctx */
 	mausb_uninit_data_iterator(&urb_ctx->iterator);
