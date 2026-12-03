@@ -106,48 +106,6 @@ static struct mausb_urb_ctx *mausb_create_urb_ctx(struct urb *urb, int *status)
 	return urb_ctx;
 }
 
-int mausb_insert_urb_in_tree(struct urb *urb, bool link_urb_to_ep)
-{
-	unsigned long flags;
-	int status = 0;
-
-	struct mausb_urb_ctx *urb_ctx = mausb_create_urb_ctx(urb, &status);
-
-	if (!urb_ctx)
-		return status;
-
-	spin_lock_irqsave(&mhcd->lock, flags);
-
-	if (link_urb_to_ep) {
-		status = usb_hcd_link_urb_to_ep(urb->hcpriv, urb);
-		if (status) {
-			spin_unlock_irqrestore(&mhcd->lock, flags);
-			dev_err(mausb_host_dev.this_device, "Error %d while linking urb to hcd_endpoint",
-				status);
-			kfree(urb_ctx);
-			return status;
-		}
-	}
-
-	if (mausb_insert_urb_ctx_in_tree(urb_ctx)) {
-		kfree(urb_ctx);
-		if (link_urb_to_ep)
-			usb_hcd_unlink_urb_from_ep(urb->hcpriv, urb);
-		spin_unlock_irqrestore(&mhcd->lock, flags);
-		dev_err(mausb_host_dev.this_device, "Urb_ctx insertion failed");
-		return -EEXIST;
-	}
-
-	mausb_init_data_iterator(&urb_ctx->iterator, urb->transfer_buffer,
-				 urb->transfer_buffer_length, urb->sg,
-				 (unsigned int)urb->num_sgs,
-				 usb_urb_dir_in(urb));
-
-	spin_unlock_irqrestore(&mhcd->lock, flags);
-
-	return 0;
-}
-
 static bool mausb_return_urb_ctx_to_tree(struct mausb_urb_ctx *urb_ctx,
 					 bool link_urb_to_ep)
 {
@@ -945,8 +903,14 @@ int mausb_enqueue_event_to_user(struct mausb_device *dev,
 	event->madev_addr = dev->madev_addr;
 	status = mausb_ring_buffer_put(dev->ring_buffer, event);
 	if (status < 0) {
-		dev_err(mausb_host_dev.this_device, "Ring buffer operation failed");
-		mausb_cleanup_ring_buffer_event(event);
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Ring buffer operation failed");
+		/*
+		 * Only received data events carry a buffer owned by this path;
+		 * URB-bearing events are unwound by their callers.
+		 */
+		if (event->type == MAUSB_EVENT_TYPE_RECEIVED_DATA_MSG)
+			mausb_release_event_resources(event);
 		return status;
 	}
 
@@ -959,9 +923,22 @@ int mausb_enqueue_event_to_user(struct mausb_device *dev,
 int mausb_data_req_enqueue_event(struct mausb_device *dev, u16 ep_handle,
 				 struct urb *request)
 {
-	int status;
+	int status = 0;
+	unsigned long flags;
 	struct mausb_event mausb_event;
+	struct mausb_urb_ctx *urb_ctx;
 
+	urb_ctx = mausb_create_urb_ctx(request, &status);
+	if (!urb_ctx)
+		return status;
+
+	mausb_init_data_iterator(&urb_ctx->iterator, request->transfer_buffer,
+				 request->transfer_buffer_length, request->sg,
+				 (unsigned int)request->num_sgs,
+				 usb_urb_dir_in(request));
+
+	memset(&mausb_event, 0, sizeof(mausb_event));
+	mausb_event.madev_addr = dev->madev_addr;
 	mausb_event.type   = MAUSB_EVENT_TYPE_SEND_DATA_MSG;
 	mausb_event.status = 0;
 
@@ -1002,11 +979,59 @@ int mausb_data_req_enqueue_event(struct mausb_device *dev, u16 ep_handle,
 		       &request->dev->route, sizeof(request->dev->route));
 	}
 
-	status = mausb_enqueue_event_to_user(dev, &mausb_event);
-	if (status < 0)
-		dev_err(&request->dev->dev, "Failed to enqueue event to user-space ep_handle=%#x, status=%d",
-			mausb_event.data.ep_handle, status);
+	/*
+	 * Hold mhcd->lock across usb_hcd_link_urb_to_ep(), tree insertion,
+	 * ring insertion, and use_count increment so a concurrent dequeue or
+	 * completion cannot give back or free the URB before enqueue commits.
+	 */
+	spin_lock_irqsave(&mhcd->lock, flags);
 
+	if (atomic_read(&dev->unresponsive_client)) {
+		dev_err_ratelimited(&request->dev->dev,
+				    "Client is not responsive anymore - finish urb immediately");
+		status = -EHOSTDOWN;
+		goto err_unlock;
+	}
+
+	status = usb_hcd_link_urb_to_ep(request->hcpriv, request);
+	if (status) {
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Error %d while linking urb to hcd_endpoint",
+				    status);
+		goto err_unlock;
+	}
+
+	if (mausb_insert_urb_ctx_in_tree(urb_ctx)) {
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Urb_ctx insertion failed");
+		status = -EEXIST;
+		goto err_unlink;
+	}
+
+	status = mausb_ring_buffer_put(dev->ring_buffer, &mausb_event);
+	if (status < 0) {
+		dev_err_ratelimited(&request->dev->dev,
+				    "Failed to enqueue event to user-space ep_handle=%#x, status=%d",
+				    mausb_event.data.ep_handle, status);
+		goto err_delete;
+	}
+
+	atomic_inc(&request->use_count);
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
+	mausb_notify_ring_events(dev->ring_buffer);
+	dev_vdbg(mausb_host_dev.this_device, "User-space notification sent.");
+
+	return 0;
+
+err_delete:
+	mausb_delete_urb_ctx_from_tree(urb_ctx);
+err_unlink:
+	usb_hcd_unlink_urb_from_ep(request->hcpriv, request);
+err_unlock:
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+	mausb_uninit_data_iterator(&urb_ctx->iterator);
+	kfree(urb_ctx);
 	return status;
 }
 
@@ -2029,7 +2054,8 @@ int mausb_ring_buffer_put(struct mausb_ring_buffer *ring,
 	spin_lock_irqsave(&ring->lock, flags);
 
 	if (ring->buffer_full) {
-		dev_err(mausb_host_dev.this_device, "Ring buffer is full");
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Ring buffer is full");
 		spin_unlock_irqrestore(&ring->lock, flags);
 		return -ENOSPC;
 	}
