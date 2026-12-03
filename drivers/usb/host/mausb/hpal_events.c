@@ -20,11 +20,13 @@ static int mausb_mgmt_msg_received_event(struct mausb_event *event,
 
 	dev_vdbg(mausb_host_dev.this_device, "channel=%d, type=%d", channel,
 		 hdr->type);
-	if (hdr->length <= MAUSB_MAX_MGMT_SIZE) {
+	if (hdr->length >= sizeof(*hdr) && hdr->length <= MAUSB_MAX_MGMT_SIZE) {
 		event->type = MAUSB_EVENT_TYPE_RECEIVED_MGMT_MSG;
 		memcpy(event->mgmt.mgmt_hdr.hdr, hdr, hdr->length);
 	} else {
-		dev_err(mausb_host_dev.this_device, "MGMT message to long, failed to copy");
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Invalid MGMT message length: %u",
+				    hdr->length);
 		status = -EINVAL;
 	}
 
@@ -36,6 +38,15 @@ static int mausb_data_msg_received_event(struct mausb_event *event,
 					 struct ma_usb_hdr_common *hdr,
 					 enum mausb_channel channel)
 {
+	if (mausb_isoch_transfer(hdr) ||
+	    hdr->length < MAUSB_TRANSFER_HDR_SIZE) {
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Invalid data message: type=%u t_flags=%#x length=%u",
+				    hdr->type, hdr->data.t_flags, hdr->length);
+		kfree(hdr);
+		return -EINVAL;
+	}
+
 	event->type		  = MAUSB_EVENT_TYPE_RECEIVED_DATA_MSG;
 	event->data.transfer_type = mausb_transfer_type_from_hdr(hdr);
 	event->data.device_id	  = (u16)((hdr->ssid << 8) | hdr->dev_addr);
@@ -58,6 +69,15 @@ static int mausb_isoch_msg_received_event(struct mausb_event *event,
 					  struct ma_usb_hdr_common *hdr,
 					  enum mausb_channel channel)
 {
+	if (!mausb_isoch_transfer(hdr) ||
+	    hdr->length < mausb_isoch_hdr_min_len(hdr)) {
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Invalid isoch message: type=%u t_flags=%#x length=%u",
+				    hdr->type, hdr->data.t_flags, hdr->length);
+		kfree(hdr);
+		return -EINVAL;
+	}
+
 	event->type		  = MAUSB_EVENT_TYPE_RECEIVED_DATA_MSG;
 	event->data.transfer_type = mausb_transfer_type_from_hdr(hdr);
 	event->data.device_id	  = (u16)((hdr->ssid << 8) | hdr->dev_addr);
@@ -82,8 +102,8 @@ int mausb_msg_received_event(struct mausb_event *event,
 	else if (hdr->type == MA_USB_HDR_TYPE_DATA_RESP(ISOCHTRANSFER))
 		return mausb_isoch_msg_received_event(event, hdr, channel);
 
-	dev_warn(mausb_host_dev.this_device, "Unknown event type event=%d",
-		 hdr->type);
+	dev_warn_ratelimited(mausb_host_dev.this_device,
+			     "Unknown event type event=%d", hdr->type);
 	kfree(hdr);
 	return -EBADR;
 }
