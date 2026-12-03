@@ -8,6 +8,8 @@
 #include <linux/workqueue.h>
 #include <linux/atomic.h>
 #include <linux/cleanup.h>
+#include <linux/refcount.h>
+#include <linux/wait.h>
 #include <linux/module.h>
 #include <linux/version.h>
 #include <ged_kpi.h>
@@ -308,6 +310,9 @@ struct GED_KPI_GPU_TS {
 	struct dma_fence_cb sSyncWaiter;
 	struct dma_fence *psSyncFence;
 	struct work_struct sWork;
+	struct list_head sList;
+	refcount_t ref;
+	bool cb_done;
 } GED_KPI_GPU_TS;
 
 struct GED_KPI_MEOW_DVFS_FREQ_PRED {
@@ -344,6 +349,11 @@ static long long vsync_period = GED_KPI_SEC_DIVIDER / GED_KPI_MAX_FPS;
 static GED_LOG_BUF_HANDLE ghLogBuf_KPI;
 static struct workqueue_struct *g_psWorkQueue;
 static struct workqueue_struct *g_FenceWorkQueue;
+static DEFINE_SPINLOCK(gs_wqLock);
+static LIST_HEAD(gs_fence_list);
+static bool gs_fence_exiting;
+static atomic_t g_fence_pending = ATOMIC_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(g_fence_waitq);
 
 static GED_HASHTABLE_HANDLE gs_hashtable;
 
@@ -410,6 +420,10 @@ module_param(is_GED_KPI_enabled, uint, 0644);
 struct GED_KPI_HEAD *main_head;
 struct GED_KPI_HEAD *prev_main_head;
 struct GED_KPI_HEAD *last_ux_head;
+static struct GED_KPI_HEAD *candidate_head;
+static unsigned int same_times;
+static unsigned int candidate_same_times;
+static unsigned int diff_times;
 static bool g_is_ux_fps_set;
 static int is_loading_based;
 static bool g_is_multiproducer;
@@ -1349,10 +1363,6 @@ static bool check_stable_LB(int current_policy)
 static void ged_kpi_set_fallback_mode(struct GED_KPI_HEAD *psHead)
 {
 	unsigned long ulIRQFlags;
-	static unsigned int same_times;
-	static unsigned int candidate_same_times;
-	static unsigned int diff_times;
-	static struct GED_KPI_HEAD *candidate_head;
 	int isSmallFrame = 0;
 	bool is_offscreen = false;
 	unsigned int t_gpu_real_pipe_ratio = 0;
@@ -1575,6 +1585,14 @@ static void ged_kpi_work_cb(struct work_struct *psWork)
 				 */
 				if (psHead == main_head)
 					main_head = NULL;
+				if (psHead == prev_main_head)
+					prev_main_head = NULL;
+				if (psHead == last_ux_head)
+					last_ux_head = NULL;
+				if (psHead == candidate_head) {
+					candidate_head = NULL;
+					candidate_same_times = 0;
+				}
 				ged_kpi_remove_head(ulID);
 				ged_hashtable_remove(gs_hashtable, (unsigned long)ulID);
 				spin_unlock_irqrestore(&gs_hashtableLock, ulIRQFlags);
@@ -2177,10 +2195,11 @@ static GED_ERROR ged_kpi_push_timestamp(
 	static atomic_t event_QedBuffer_cnt, event_3d_fence_cnt, event_hw_vsync;
 	unsigned long ui32IRQFlags;
 
-	if (g_psWorkQueue && ged_kpi_enabled()) {
+	if (READ_ONCE(g_psWorkQueue) && ged_kpi_enabled()) {
 		struct GED_TIMESTAMP *psTimeStamp = (struct GED_TIMESTAMP *)
 			ged_alloc_atomic(sizeof(struct GED_TIMESTAMP));
 		unsigned int pui32Block, pui32Idle;
+		bool queued = false;
 
 		if (!psTimeStamp) {
 			GED_LOGD("GED_ERROR_OOM in %s", __func__);
@@ -2221,7 +2240,17 @@ static GED_ERROR ged_kpi_push_timestamp(
 		psTimeStamp->isSF = isSF;
 		psTimeStamp->fence_addr = fence_addr;
 		INIT_WORK(&psTimeStamp->sWork, ged_kpi_work_cb);
-		queue_work(g_psWorkQueue, &psTimeStamp->sWork);
+		scoped_guard(spinlock_irqsave, &gs_wqLock) {
+			if (g_psWorkQueue) {
+				queue_work(g_psWorkQueue, &psTimeStamp->sWork);
+				queued = true;
+			}
+		}
+		if (!queued) {
+			ged_free(psTimeStamp, sizeof(struct GED_TIMESTAMP));
+			GED_LOGD("[Exception]: g_psWorkQueue: NULL or GED KPI is disabled");
+			return GED_ERROR_FAIL;
+		}
 		switch (eTimeStampType) {
 		case GED_TIMESTAMP_TYPE_D:
 			break;
@@ -2287,6 +2316,16 @@ static GED_ERROR ged_kpi_timeS(int pid, u64 ullWdnd, int i32FrameID)
 		ullWdnd, i32FrameID, -1, -1, NULL);
 }
 /* ------------------------------------------------------------------- */
+static void ged_kpi_gpu_ts_put(struct GED_KPI_GPU_TS *psMonitor)
+{
+	if (refcount_dec_and_test(&psMonitor->ref)) {
+		dma_fence_put(psMonitor->psSyncFence);
+		ged_free(psMonitor, sizeof(struct GED_KPI_GPU_TS));
+		if (atomic_dec_and_test(&g_fence_pending))
+			wake_up(&g_fence_waitq);
+	}
+}
+/* ------------------------------------------------------------------- */
 /* To prevent deadlock from fence_signal_lock when fence refcount
  * might be decreased to 0 in our fence callback function,
  * we decrease refcount by creating a new workqueue job.
@@ -2296,38 +2335,37 @@ static void ged_kpi_fence_put_cb(struct work_struct *psWork)
 	struct GED_KPI_GPU_TS *psMonitor;
 
 	psMonitor =
-	GED_CONTAINER_OF(psWork, struct GED_KPI_GPU_TS, sWork);
+		GED_CONTAINER_OF(psWork, struct GED_KPI_GPU_TS, sWork);
 
-	if (psMonitor != NULL) {
-		dma_fence_put(psMonitor->psSyncFence);
-		ged_free(psMonitor, sizeof(struct GED_KPI_GPU_TS));
-	}
+	ged_kpi_gpu_ts_put(psMonitor);
 }
-static
 /* ------------------------------------------------------------------- */
-void ged_kpi_pre_fence_sync_cb(struct dma_fence *sFence,
+static void ged_kpi_pre_fence_sync_cb(struct dma_fence *sFence,
 	struct dma_fence_cb *waiter)
 {
 	struct GED_KPI_GPU_TS *psMonitor;
 
 	psMonitor =
-	GED_CONTAINER_OF(waiter, struct GED_KPI_GPU_TS, sSyncWaiter);
+		GED_CONTAINER_OF(waiter, struct GED_KPI_GPU_TS, sSyncWaiter);
 
 	ged_kpi_timeP(psMonitor->pid, psMonitor->ullWdnd,
 		psMonitor->i32FrameID);
 
 	INIT_WORK(&psMonitor->sWork, ged_kpi_fence_put_cb);
+	guard(spinlock_irqsave)(&gs_wqLock);
+	psMonitor->cb_done = true;
+	if (!list_empty(&psMonitor->sList))
+		list_del_init(&psMonitor->sList);
 	queue_work(g_FenceWorkQueue, &psMonitor->sWork);
 }
 /* ------------------------------------------------------------------- */
-static
-void ged_kpi_gpu_3d_fence_sync_cb(struct dma_fence *sFence,
+static void ged_kpi_gpu_3d_fence_sync_cb(struct dma_fence *sFence,
 	struct dma_fence_cb *waiter)
 {
 	struct GED_KPI_GPU_TS *psMonitor;
 
 	psMonitor =
-	GED_CONTAINER_OF(waiter, struct GED_KPI_GPU_TS, sSyncWaiter);
+		GED_CONTAINER_OF(waiter, struct GED_KPI_GPU_TS, sSyncWaiter);
 
 #if defined(MTK_GPU_BM_2)
 	mtk_bandwidth_update_info(psMonitor->pid,
@@ -2345,7 +2383,70 @@ void ged_kpi_gpu_3d_fence_sync_cb(struct dma_fence *sFence,
 		psMonitor->i32FrameID);
 
 	INIT_WORK(&psMonitor->sWork, ged_kpi_fence_put_cb);
+	guard(spinlock_irqsave)(&gs_wqLock);
+	psMonitor->cb_done = true;
+	if (!list_empty(&psMonitor->sList))
+		list_del_init(&psMonitor->sList);
 	queue_work(g_FenceWorkQueue, &psMonitor->sWork);
+}
+/* ------------------------------------------------------------------- */
+static int ged_kpi_register_fence_cb(struct GED_KPI_GPU_TS *psMonitor,
+	dma_fence_func_t func, bool run_on_enoent)
+{
+	bool registered = false;
+	bool cancel_now = false;
+	int ret;
+
+	INIT_LIST_HEAD(&psMonitor->sList);
+	refcount_set(&psMonitor->ref, 2);
+	psMonitor->cb_done = false;
+
+	scoped_guard(spinlock_irqsave, &gs_wqLock) {
+		if (!gs_fence_exiting && g_FenceWorkQueue) {
+			atomic_inc(&g_fence_pending);
+			registered = true;
+		}
+	}
+	if (!registered) {
+		dma_fence_put(psMonitor->psSyncFence);
+		ged_free(psMonitor, sizeof(struct GED_KPI_GPU_TS));
+		return -ESHUTDOWN;
+	}
+
+	ret = dma_fence_add_callback(psMonitor->psSyncFence,
+		&psMonitor->sSyncWaiter, func);
+	if (ret < 0) {
+		if (ret == -ENOENT && run_on_enoent) {
+			/*
+			 * Fence is already signaled before cb registration;
+			 * manually execute cb as dma_fence will not invoke it.
+			 */
+			func(psMonitor->psSyncFence, &psMonitor->sSyncWaiter);
+			ged_kpi_gpu_ts_put(psMonitor);
+			return 0;
+		}
+		/* Callback was never registered; drop both refs. */
+		ged_kpi_gpu_ts_put(psMonitor);
+		ged_kpi_gpu_ts_put(psMonitor);
+		return ret;
+	}
+
+	scoped_guard(spinlock_irqsave, &gs_wqLock) {
+		if (!psMonitor->cb_done) {
+			if (gs_fence_exiting)
+				cancel_now = true;
+			else
+				list_add_tail(&psMonitor->sList, &gs_fence_list);
+		}
+	}
+
+	if (cancel_now &&
+	    dma_fence_remove_callback(psMonitor->psSyncFence,
+				      &psMonitor->sSyncWaiter))
+		ged_kpi_gpu_ts_put(psMonitor);
+
+	ged_kpi_gpu_ts_put(psMonitor);
+	return 0;
 }
 #endif /* MTK_GED_KPI */
 /* ------------------------------------------------------------------- */
@@ -2389,6 +2490,7 @@ GED_ERROR ged_kpi_dequeue_buffer_ts(int pid, u64 ullWdnd, int i32FrameID,
 	(struct GED_KPI_GPU_TS *)ged_alloc(sizeof(struct GED_KPI_GPU_TS));
 
 	if (!psMonitor) {
+		dma_fence_put(psSyncFence);
 		pr_info("[GED_KPI]: GED_ERROR_OOM in %s\n",
 			__func__);
 		return GED_ERROR_OOM;
@@ -2411,14 +2513,12 @@ GED_ERROR ged_kpi_dequeue_buffer_ts(int pid, u64 ullWdnd, int i32FrameID,
 		ged_free(psMonitor, sizeof(struct GED_KPI_GPU_TS));
 		ret = ged_kpi_timeP(pid, ullWdnd, i32FrameID);
 	} else {
-		ret = dma_fence_add_callback(psMonitor->psSyncFence,
-			&psMonitor->sSyncWaiter, ged_kpi_pre_fence_sync_cb);
-
-		if (ret < 0) {
-			dma_fence_put(psMonitor->psSyncFence);
-			ged_free(psMonitor, sizeof(struct GED_KPI_GPU_TS));
+		ret = ged_kpi_register_fence_cb(psMonitor,
+			ged_kpi_pre_fence_sync_cb, false);
+		if (ret == -ESHUTDOWN)
+			ret = GED_ERROR_FAIL;
+		else if (ret < 0)
 			ret = ged_kpi_timeP(pid, ullWdnd, i32FrameID);
-		}
 	}
 	return ret;
 #else
@@ -2439,13 +2539,16 @@ GED_ERROR ged_kpi_queue_buffer_ts(int pid, u64 ullWdnd, int i32FrameID,
 	ret = ged_kpi_time1(pid, ullWdnd, i32FrameID, QedBuffer_length,
 		(void *)psSyncFence);
 
-	if (ret != GED_OK)
+	if (ret != GED_OK) {
+		dma_fence_put(psSyncFence);
 		return ret;
+	}
 
 	psMonitor =
 	(struct GED_KPI_GPU_TS *)ged_alloc(sizeof(struct GED_KPI_GPU_TS));
 
 	if (!psMonitor) {
+		dma_fence_put(psSyncFence);
 		pr_info("GED_ERROR_OOM in %s",
 			__func__);
 		return GED_ERROR_OOM;
@@ -2460,18 +2563,10 @@ GED_ERROR ged_kpi_queue_buffer_ts(int pid, u64 ullWdnd, int i32FrameID,
 		ged_free(psMonitor, sizeof(struct GED_KPI_GPU_TS));
 		ret = ged_kpi_time2(pid, ullWdnd, i32FrameID);
 	} else {
-
-		ret = dma_fence_add_callback(psMonitor->psSyncFence
-			, &psMonitor->sSyncWaiter
-			, ged_kpi_gpu_3d_fence_sync_cb);
-
-		/* acquire fence is already signaled before cb registration */
-		if (ret == -ENOENT) {
-			// manually execute cb as cb would not be called in this case
-			ged_kpi_gpu_3d_fence_sync_cb(psMonitor->psSyncFence,
-				&psMonitor->sSyncWaiter);
-			ret = 0;
-		}
+		ret = ged_kpi_register_fence_cb(psMonitor,
+			ged_kpi_gpu_3d_fence_sync_cb, true);
+		if (ret < 0)
+			ret = GED_ERROR_FAIL;
 	}
 	return ret;
 #else
@@ -2775,6 +2870,13 @@ void ged_dfrc_fps_limit_cb(unsigned int target_fps)
 GED_ERROR ged_kpi_system_init(void)
 {
 #ifdef MTK_GED_KPI
+	struct device_node *dvfs_prefence_node = NULL;
+	struct GED_KPI_MEOW_DVFS_FREQ_PRED *gift;
+	struct workqueue_struct *kpi_wq, *fence_wq;
+	GED_HASHTABLE_HANDLE hashtable;
+	unsigned long ulIRQFlags;
+	int i;
+
 #ifndef GED_BUFFER_LOG_DISABLE
 	ghLogBuf_KPI = ged_log_buf_alloc(GED_KPI_MAX_FPS * 10,
 		220 * GED_KPI_MAX_FPS * 10,
@@ -2782,49 +2884,78 @@ GED_ERROR ged_kpi_system_init(void)
 #else
 	ghLogBuf_KPI = 0;
 #endif /* GED_BUFFER_LOG_DISABLE */
-	struct device_node *dvfs_prefence_node = NULL;
 
 	is_GED_KPI_enabled = ged_gpufreq_bringup() ? 0 : 1;
 	g_eb_workload = 0;
 	force_loading_based_enable = 0;
 	update_gpu_fps_table(1);
 
-	g_psGIFT = (struct GED_KPI_MEOW_DVFS_FREQ_PRED *)
-		ged_alloc_atomic(sizeof(struct GED_KPI_MEOW_DVFS_FREQ_PRED));
-	if (unlikely(!g_psGIFT)) {
+	gift = (struct GED_KPI_MEOW_DVFS_FREQ_PRED *)
+		ged_alloc_atomic(sizeof(*gift));
+	if (unlikely(!gift)) {
 		GED_LOGD(
 		"ged_alloc_atomic(sizeof(struct GED_KPI_MEOW_DVFS_FREQ_PRED)) failed");
-		return GED_ERROR_FAIL;
+		goto err_free_log_buf;
 	}
+	memset(gift, 0, sizeof(*gift));
+
+	g_max_core_num = gpufreq_get_core_num();
+
+	dvfs_prefence_node = of_find_compatible_node(NULL, NULL, "mediatek,gpu_prefence");
+	if (unlikely(!dvfs_prefence_node)) {
+		GED_LOGI("Failed to find dvfs_prefence_node");
+	} else {
+		of_property_read_u32(dvfs_prefence_node, "dvfs-prefence-enable",
+							&g_ged_pre_fence_chk);
+		of_node_put(dvfs_prefence_node);
+	}
+
+	kpi_wq = alloc_ordered_workqueue("ged_kpi",
+			WQ_FREEZABLE | WQ_MEM_RECLAIM);
+	if (!kpi_wq)
+		goto err_free_gift;
+
+	fence_wq = alloc_ordered_workqueue("ged_fence",
+			WQ_FREEZABLE | WQ_MEM_RECLAIM);
+	if (!fence_wq)
+		goto err_destroy_kpi_wq;
+
+	memset(g_asKPI, 0, sizeof(g_asKPI));
+	for (i = 0; i < GED_KPI_TOTAL_ITEMS; i++)
+		g_asKPI[i].ullWnd = 0x0 - 1;
+
+	hashtable = ged_hashtable_create(10);
+	if (!hashtable)
+		goto err_destroy_fence_wq;
+
+	g_psGIFT = gift;
+
+	spin_lock_irqsave(&gs_hashtableLock, ulIRQFlags);
+	gs_hashtable = hashtable;
+	spin_unlock_irqrestore(&gs_hashtableLock, ulIRQFlags);
+
+	spin_lock_irqsave(&gs_wqLock, ulIRQFlags);
+	gs_fence_exiting = false;
+	WRITE_ONCE(g_psWorkQueue, kpi_wq);
+	g_FenceWorkQueue = fence_wq;
+	spin_unlock_irqrestore(&gs_wqLock, ulIRQFlags);
 
 #if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	drm_register_fps_chg_callback(ged_dfrc_fps_limit_cb);
 #endif
-	g_max_core_num = gpufreq_get_core_num();
+	return GED_OK;
 
-	dvfs_prefence_node = of_find_compatible_node(NULL, NULL, "mediatek,gpu_prefence");
-	if (unlikely(!dvfs_prefence_node))
-		GED_LOGI("Failed to find dvfs_prefence_node");
-	else
-		of_property_read_u32(dvfs_prefence_node, "dvfs-prefence-enable",
-							&g_ged_pre_fence_chk);
-
-	g_psWorkQueue =
-		alloc_ordered_workqueue("ged_kpi",
-			WQ_FREEZABLE | WQ_MEM_RECLAIM);
-	g_FenceWorkQueue =
-		alloc_ordered_workqueue("ged_fence",
-			WQ_FREEZABLE | WQ_MEM_RECLAIM);
-	if (g_psWorkQueue && g_FenceWorkQueue) {
-		int i;
-
-		memset(g_asKPI, 0, sizeof(g_asKPI));
-		for (i = 0; i < GED_KPI_TOTAL_ITEMS; i++)
-			g_asKPI[i].ullWnd = 0x0 - 1;
-		gs_hashtable = ged_hashtable_create(10);
-
-		return gs_hashtable ? GED_OK : GED_ERROR_FAIL;
-	}
+err_destroy_fence_wq:
+	destroy_workqueue(fence_wq);
+err_destroy_kpi_wq:
+	destroy_workqueue(kpi_wq);
+err_free_gift:
+	ged_free(gift, sizeof(*gift));
+err_free_log_buf:
+#ifndef GED_BUFFER_LOG_DISABLE
+	ged_log_buf_free(ghLogBuf_KPI);
+	ghLogBuf_KPI = 0;
+#endif /* GED_BUFFER_LOG_DISABLE */
 	return GED_ERROR_FAIL;
 #else
 	return GED_OK;
@@ -2834,25 +2965,87 @@ GED_ERROR ged_kpi_system_init(void)
 void ged_kpi_system_exit(void)
 {
 #ifdef MTK_GED_KPI
-	unsigned long ulIRQFlags;
+	struct workqueue_struct *kpi_wq, *fence_wq;
+	struct GED_KPI_GPU_TS *psMonitor;
+	GED_HASHTABLE_HANDLE hashtable;
 
-	spin_lock_irqsave(&gs_hashtableLock, ulIRQFlags);
-	/* All heads are freed below; do not leave main_head dangling. */
-	main_head = NULL;
-	ged_hashtable_iterator_delete(gs_hashtable,
-		ged_kpi_iterator_delete_func, NULL);
-	spin_unlock_irqrestore(&gs_hashtableLock, ulIRQFlags);
-	destroy_workqueue(g_psWorkQueue);
 #if IS_ENABLED(CONFIG_DEVICE_MODULES_DRM_MEDIATEK)
 	drm_unregister_fps_chg_callback(ged_dfrc_fps_limit_cb);
 #endif
-	destroy_workqueue(g_FenceWorkQueue);
+
+	/*
+	 * Stop producers from queueing new work or registering new fence
+	 * callbacks, then cancel pending dma_fence callbacks and wait for all
+	 * active fence monitors and their put work to drain before destroying
+	 * both workqueues.
+	 */
+	scoped_guard(spinlock_irqsave, &gs_wqLock) {
+		kpi_wq = g_psWorkQueue;
+		WRITE_ONCE(g_psWorkQueue, NULL);
+		gs_fence_exiting = true;
+	}
+
+	for (;;) {
+		scoped_guard(spinlock_irqsave, &gs_wqLock) {
+			psMonitor = list_first_entry_or_null(&gs_fence_list,
+				struct GED_KPI_GPU_TS, sList);
+			if (psMonitor) {
+				list_del_init(&psMonitor->sList);
+				refcount_inc(&psMonitor->ref);
+			}
+		}
+		if (!psMonitor)
+			break;
+
+		if (dma_fence_remove_callback(psMonitor->psSyncFence,
+				&psMonitor->sSyncWaiter))
+			ged_kpi_gpu_ts_put(psMonitor);
+		ged_kpi_gpu_ts_put(psMonitor);
+	}
+
+	wait_event(g_fence_waitq, atomic_read(&g_fence_pending) == 0);
+
+	scoped_guard(spinlock_irqsave, &gs_wqLock) {
+		fence_wq = g_FenceWorkQueue;
+		g_FenceWorkQueue = NULL;
+	}
+
+	if (kpi_wq)
+		destroy_workqueue(kpi_wq);
+	if (fence_wq)
+		destroy_workqueue(fence_wq);
+
+	/*
+	 * Detach gs_hashtable under gs_hashtableLock so external readers see an
+	 * empty/NULL table, then delete entries and destroy the table outside
+	 * the spinlock (ged_hashtable_destroy() may call vfree()).
+	 */
+	scoped_guard(spinlock_irqsave, &gs_hashtableLock) {
+		main_head = NULL;
+		prev_main_head = NULL;
+		last_ux_head = NULL;
+		candidate_head = NULL;
+		same_times = 0;
+		candidate_same_times = 0;
+		diff_times = 0;
+		hashtable = gs_hashtable;
+		gs_hashtable = NULL;
+		g_ged_head_record.head_num = 0;
+	}
+
+	if (hashtable) {
+		ged_hashtable_iterator_delete(hashtable,
+			ged_kpi_iterator_delete_func, NULL);
+		ged_hashtable_destroy(hashtable);
+	}
+
 	ged_thread_destroy(ghThread);
 #ifndef GED_BUFFER_LOG_DISABLE
 	ged_log_buf_free(ghLogBuf_KPI);
 	ghLogBuf_KPI = 0;
 #endif /* GED_BUFFER_LOG_DISABLE */
 	ged_free(g_psGIFT, sizeof(struct GED_KPI_MEOW_DVFS_FREQ_PRED));
+	g_psGIFT = NULL;
 #endif /* MTK_GED_KPI */
 }
 /* ------------------------------------------------------------------- */
