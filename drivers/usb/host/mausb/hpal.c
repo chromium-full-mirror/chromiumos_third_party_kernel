@@ -1670,8 +1670,8 @@ static void mausb_handle_receive_event(struct mausb_device *dev,
 		status = mausb_enqueue_event_to_user(dev, &event);
 
 	if (status < 0)
-		dev_err(mausb_host_dev.this_device, "Failed to enqueue, status=%d",
-			status);
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Failed to enqueue, status=%d", status);
 }
 
 void mausb_ip_callback(void *ctx, enum mausb_channel channel,
