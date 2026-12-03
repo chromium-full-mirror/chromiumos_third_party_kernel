@@ -22,6 +22,9 @@ static void mausb_signal_empty_mss(void);
 static void mausb_remove_madev_from_list(u8 madev_addr);
 static void mausb_execute_urb_dequeue(struct work_struct *dequeue_work);
 static int mausb_start_heartbeat_timer(void);
+static void mausb_set_data_channel(struct mausb_device *ma_dev,
+				   enum mausb_channel channel,
+				   struct mausb_ip_ctx *ip_ctx);
 
 static inline struct mausb_urb_ctx *__mausb_find_urb_in_tree(struct urb *urb)
 {
@@ -345,7 +348,8 @@ static int mausb_send_mgmt_msg(struct mausb_device *dev,
 	wrapper.kvec_num = 1;
 	wrapper.length	 = hdr->length;
 
-	status = mausb_ip_send(dev->mgmt_channel, &wrapper);
+	/* Pair with smp_store_release() in mausb_init_ip_ctx(). */
+	status = mausb_ip_send(smp_load_acquire(&dev->mgmt_channel), &wrapper);
 	if (status < 0) {
 		dev_err(mausb_host_dev.this_device, "Send failed. Disconnecting... status=%d",
 			status);
@@ -544,24 +548,39 @@ static void mausb_socket_disconnect_event(struct work_struct *work)
 	struct mausb_device *dev = container_of(work, struct mausb_device,
 						socket_disconnect_work);
 	struct mausb_event event;
+	struct mausb_ip_ctx *mgmt_channel;
+	bool had_mgmt;
 	int status;
+	unsigned int i;
 
 	dev_info(mausb_host_dev.this_device, "Disconnect madev_addr=%d",
 		 dev->madev_addr);
 
-	mausb_ip_disconnect(dev->ctrl_channel);
+	/* Pair with smp_store_release() in mausb_init_ip_ctx(). */
+	mgmt_channel = smp_load_acquire(&dev->mgmt_channel);
+	had_mgmt = mgmt_channel != NULL;
+
+	/*
+	 * Destroy in connect-callback spawn order (mgmt -> ctrl -> bulk ->
+	 * isoch) so a completing parent connect callback cannot create a child
+	 * channel after teardown has already passed it.
+	 */
+	mausb_destroy_ip_ctx(mgmt_channel);
+	WRITE_ONCE(dev->mgmt_channel, NULL);
+
 	mausb_destroy_ip_ctx(dev->ctrl_channel);
 	dev->ctrl_channel = NULL;
 
-	mausb_ip_disconnect(dev->bulk_channel);
 	mausb_destroy_ip_ctx(dev->bulk_channel);
 	dev->bulk_channel = NULL;
 
-	mausb_ip_disconnect(dev->isoch_channel);
 	mausb_destroy_ip_ctx(dev->isoch_channel);
 	dev->isoch_channel = NULL;
 
-	if (dev->mgmt_channel) {
+	for (i = 0; i < MAUSB_CHANNEL_MAP_LENGTH; ++i)
+		mausb_set_data_channel(dev, i, NULL);
+
+	if (had_mgmt) {
 		memset(&event, 0, sizeof(event));
 		event.type = MAUSB_EVENT_TYPE_NETWORK_DISCONNECTED;
 		event.data.device_id = dev->id;
@@ -574,12 +593,6 @@ static void mausb_socket_disconnect_event(struct work_struct *work)
 		dev_info(mausb_host_dev.this_device, "Releasing MAUSB device ref");
 		kref_put(&dev->refcount, mausb_release_ma_dev_async);
 	}
-
-	mausb_ip_disconnect(dev->mgmt_channel);
-	mausb_destroy_ip_ctx(dev->mgmt_channel);
-	dev->mgmt_channel = NULL;
-
-	memset(dev->channel_map, 0, sizeof(dev->channel_map));
 }
 
 static void mausb_disconnect_ma_dev(struct mausb_device *dev)
@@ -1345,7 +1358,19 @@ struct mausb_ip_ctx *mausb_get_data_channel(struct mausb_device *ma_dev,
 	if (channel >= MAUSB_CHANNEL_MAP_LENGTH)
 		return NULL;
 
-	return ma_dev->channel_map[channel];
+	/* Pair with smp_store_release() in mausb_set_data_channel(). */
+	return smp_load_acquire(&ma_dev->channel_map[channel]);
+}
+
+static void mausb_set_data_channel(struct mausb_device *ma_dev,
+				   enum mausb_channel channel,
+				   struct mausb_ip_ctx *ip_ctx)
+{
+	if (channel >= MAUSB_CHANNEL_MAP_LENGTH)
+		return;
+
+	/* Pair with smp_load_acquire() in mausb_get_data_channel(). */
+	smp_store_release(&ma_dev->channel_map[channel], ip_ctx);
 }
 
 int mausb_send_data(struct mausb_device *dev, enum mausb_channel channel_num,
@@ -1533,7 +1558,6 @@ static void mausb_init_ip_ctx_helper(struct mausb_device *dev,
 		return;
 	}
 
-	dev->channel_map[channel] = *ip_ctx;
 	mausb_ip_connect_async(*ip_ctx);
 }
 
@@ -1541,6 +1565,7 @@ static void mausb_connect_callback(struct mausb_device *dev,
 				   enum mausb_channel channel, int status)
 {
 	struct mausb_device_address *dev_addr = &dev->dev_addr;
+	struct mausb_ip_ctx *fallback;
 
 	dev_info(mausb_host_dev.this_device, "Connect callback for channel=%d with status=%d",
 		      channel, status);
@@ -1552,8 +1577,8 @@ static void mausb_connect_callback(struct mausb_device *dev,
 
 	if (channel == MAUSB_MGMT_CHANNEL) {
 		if (dev_addr->ip.port.control == 0) {
-			dev->channel_map[MAUSB_CTRL_CHANNEL] =
-				dev->mgmt_channel;
+			mausb_set_data_channel(dev, MAUSB_CTRL_CHANNEL,
+					       dev->mgmt_channel);
 			channel = MAUSB_CTRL_CHANNEL;
 		} else {
 			mausb_init_ip_ctx_helper(dev, &dev->ctrl_channel,
@@ -1564,9 +1589,15 @@ static void mausb_connect_callback(struct mausb_device *dev,
 	}
 
 	if (channel == MAUSB_CTRL_CHANNEL) {
+		if (dev_addr->ip.port.control != 0)
+			mausb_set_data_channel(dev, MAUSB_CTRL_CHANNEL,
+					       dev->ctrl_channel);
+
 		if (dev_addr->ip.port.bulk == 0) {
-			dev->channel_map[MAUSB_BULK_CHANNEL] =
-				dev->channel_map[MAUSB_CTRL_CHANNEL];
+			fallback = mausb_get_data_channel(dev,
+							  MAUSB_CTRL_CHANNEL);
+			mausb_set_data_channel(dev, MAUSB_BULK_CHANNEL,
+					       fallback);
 			channel = MAUSB_BULK_CHANNEL;
 		} else {
 			mausb_init_ip_ctx_helper(dev, &dev->bulk_channel,
@@ -1577,10 +1608,16 @@ static void mausb_connect_callback(struct mausb_device *dev,
 	}
 
 	if (channel == MAUSB_BULK_CHANNEL) {
+		if (dev_addr->ip.port.bulk != 0)
+			mausb_set_data_channel(dev, MAUSB_BULK_CHANNEL,
+					       dev->bulk_channel);
+
 		if (dev_addr->ip.port.isochronous == 0) {
 			/* if there is no isoch port use tcp for it */
-			dev->channel_map[MAUSB_ISOCH_CHANNEL] =
-				dev->channel_map[MAUSB_BULK_CHANNEL];
+			fallback = mausb_get_data_channel(dev,
+							  MAUSB_BULK_CHANNEL);
+			mausb_set_data_channel(dev, MAUSB_ISOCH_CHANNEL,
+					       fallback);
 			channel = MAUSB_ISOCH_CHANNEL;
 		} else {
 			mausb_init_ip_ctx_helper(dev, &dev->isoch_channel,
@@ -1591,8 +1628,12 @@ static void mausb_connect_callback(struct mausb_device *dev,
 	}
 
 	if (channel == MAUSB_ISOCH_CHANNEL) {
-		dev->channel_map[MAUSB_INTR_CHANNEL] =
-				dev->channel_map[MAUSB_CTRL_CHANNEL];
+		if (dev_addr->ip.port.isochronous != 0)
+			mausb_set_data_channel(dev, MAUSB_ISOCH_CHANNEL,
+					       dev->isoch_channel);
+
+		fallback = mausb_get_data_channel(dev, MAUSB_CTRL_CHANNEL);
+		mausb_set_data_channel(dev, MAUSB_INTR_CHANNEL, fallback);
 		mausb_on_madev_connected(dev);
 	}
 }
