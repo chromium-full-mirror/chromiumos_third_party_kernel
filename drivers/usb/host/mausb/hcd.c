@@ -588,8 +588,6 @@ static int mausb_hcd_urb_enqueue(struct usb_hcd *hcd, struct urb *urb,
 {
 	struct mausb_endpoint_ctx *endpoint_ctx;
 	struct mausb_device	  *ma_dev;
-	struct mausb_urb_ctx	  *urb_ctx;
-	int status = 0;
 
 	if (mausb_validate_urb(urb) < 0) {
 		dev_err(&urb->dev->dev, "Hpal urb enqueue failed");
@@ -599,39 +597,16 @@ static int mausb_hcd_urb_enqueue(struct usb_hcd *hcd, struct urb *urb,
 	endpoint_ctx = urb->ep->hcpriv;
 	ma_dev = endpoint_ctx->ma_dev;
 
-	if (atomic_read(&ma_dev->unresponsive_client)) {
-		dev_err(&urb->dev->dev, "Client is not responsive anymore - finish urb immediately");
-		return -EHOSTDOWN;
-	}
-
 	urb->hcpriv = hcd;
 
 	dev_vdbg(&urb->dev->dev, "ep_handle=%#x, dev_handle=%#x, urb_reject=%d",
 		 endpoint_ctx->ep_handle, endpoint_ctx->dev_handle,
 		 atomic_read(&urb->reject));
 
-	status = mausb_insert_urb_in_tree(urb, true);
-	if (status) {
-		dev_err(&urb->dev->dev, "Hpal urb enqueue failed");
-		return status;
-	}
-
-	atomic_inc(&urb->use_count);
-
 	mausb_print_urb(urb);
 
-	status = mausb_data_req_enqueue_event(ma_dev, endpoint_ctx->ep_handle,
-					      urb);
-	if (status < 0) {
-		urb_ctx = mausb_unlink_and_delete_urb_from_tree(urb, status);
-		atomic_dec(&urb->use_count);
-		if (urb_ctx) {
-			mausb_uninit_data_iterator(&urb_ctx->iterator);
-			kfree(urb_ctx);
-		}
-	}
-
-	return status;
+	return mausb_data_req_enqueue_event(ma_dev, endpoint_ctx->ep_handle,
+					    urb);
 }
 
 static int mausb_hcd_urb_dequeue(struct usb_hcd *hcd, struct urb *urb,
