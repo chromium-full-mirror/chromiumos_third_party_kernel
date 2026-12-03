@@ -199,6 +199,8 @@ static int __mausb_ip_recv(struct mausb_ip_ctx *ip_ctx)
 			vec.iov_base = ip_ctx->recv_ctx.common_hdr;
 			vec.iov_len  = sizeof(ip_ctx->recv_ctx.common_hdr);
 			msghd.msg_flags = MSG_PEEK;
+			if (ip_ctx->udp)
+				msghd.msg_flags |= MSG_TRUNC;
 		} else {
 			vec.iov_base =
 			    ip_ctx->recv_ctx.buffer +
@@ -225,14 +227,7 @@ static int __mausb_ip_recv(struct mausb_ip_ctx *ip_ctx)
 		} else if (status <= 0) {
 			dev_warn(mausb_host_dev.this_device, "kernel_recvmsg, status=%d",
 				 status);
-
-			__mausb_ip_recv_ctx_free(&ip_ctx->recv_ctx);
-			if (!mausb_ip_is_closing(ip_ctx))
-				ip_ctx->fn_callback(ip_ctx->ctx,
-						    ip_ctx->channel,
-						    MAUSB_LINK_RECV, status,
-						    NULL);
-			return status;
+			goto err;
 		}
 
 		dev_vdbg(mausb_host_dev.this_device, "kernel_recvmsg, status=%d",
@@ -240,22 +235,35 @@ static int __mausb_ip_recv(struct mausb_ip_ctx *ip_ctx)
 
 		if (peek) {
 			if ((unsigned int)status <
-					sizeof(ip_ctx->recv_ctx.common_hdr))
-				return -EAGAIN;
+					sizeof(ip_ctx->recv_ctx.common_hdr)) {
+				if (!ip_ctx->udp)
+					return -EAGAIN;
+				dev_err_ratelimited(mausb_host_dev.this_device,
+						    "Truncated UDP packet: %d",
+						    status);
+				status = -EINVAL;
+				goto err;
+			}
 			/* length field of mausb_common_hdr */
 			ip_ctx->recv_ctx.left =
 			    *(u16 *)(&ip_ctx->recv_ctx.common_hdr[2]);
+			if (ip_ctx->recv_ctx.left <
+			    sizeof(ip_ctx->recv_ctx.common_hdr) ||
+			    (ip_ctx->udp &&
+			     ip_ctx->recv_ctx.left > (unsigned int)status)) {
+				dev_err_ratelimited(mausb_host_dev.this_device,
+						    "Invalid packet length: %u",
+						    ip_ctx->recv_ctx.left);
+				status = -EINVAL;
+				goto err;
+			}
 			ip_ctx->recv_ctx.received = 0;
 			ip_ctx->recv_ctx.buffer	  =
 			    kzalloc(ip_ctx->recv_ctx.left, GFP_KERNEL);
 			peek = false;
 			if (!ip_ctx->recv_ctx.buffer) {
-				if (!mausb_ip_is_closing(ip_ctx))
-					ip_ctx->fn_callback(ip_ctx->ctx,
-							    ip_ctx->channel,
-							    MAUSB_LINK_RECV,
-							    -ENOMEM, NULL);
-				return -ENOMEM;
+				status = -ENOMEM;
+				goto err;
 			}
 		} else {
 			if (status < ip_ctx->recv_ctx.left) {
@@ -276,6 +284,13 @@ static int __mausb_ip_recv(struct mausb_ip_ctx *ip_ctx)
 
 	__mausb_ip_recv_ctx_free(&ip_ctx->recv_ctx);
 	return 0;
+
+err:
+	__mausb_ip_recv_ctx_free(&ip_ctx->recv_ctx);
+	if (!mausb_ip_is_closing(ip_ctx))
+		ip_ctx->fn_callback(ip_ctx->ctx, ip_ctx->channel,
+				    MAUSB_LINK_RECV, status, NULL);
+	return status;
 }
 
 static void __mausb_ip_recv_work(struct work_struct *work)

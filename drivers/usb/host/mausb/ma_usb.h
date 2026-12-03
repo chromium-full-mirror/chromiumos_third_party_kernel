@@ -866,4 +866,14 @@ mausb_hdr_isochtransfer_optional_hdr(struct ma_usb_hdr_common *hdr)
 				       sizeof(struct ma_usb_hdr_isochtransfer));
 }
 
+static inline size_t
+mausb_isoch_hdr_min_len(const struct ma_usb_hdr_common *hdr)
+{
+	if (hdr->flags & MA_USB_HDR_FLAGS_TIMESTAMP)
+		return MAUSB_ISOCH_TRANSFER_HDR_SIZE;
+
+	return sizeof(struct ma_usb_hdr_common) +
+	       sizeof(struct ma_usb_hdr_isochtransfer);
+}
+
 #endif	/* __MAUSB_MA_USB_H__ */

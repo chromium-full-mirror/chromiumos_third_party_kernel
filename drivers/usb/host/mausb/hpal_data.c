@@ -49,8 +49,19 @@ void mausb_receive_in_data(struct mausb_event *event,
 	struct ma_usb_hdr_common *common_hdr =
 			(struct ma_usb_hdr_common *)event->data.recv_buf;
 	void *buffer;
-	u32 payload_size = common_hdr->length - MAUSB_TRANSFER_HDR_SIZE;
+	u32 payload_size;
 	u32 data_written = 0;
+
+	if (!common_hdr || common_hdr->length < MAUSB_TRANSFER_HDR_SIZE) {
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Data response too short: %u",
+				    common_hdr ? common_hdr->length : 0);
+		if (event->data.transfer_eot)
+			mausb_complete_request(urb, 0, -EPROTO);
+		return;
+	}
+
+	payload_size = common_hdr->length - MAUSB_TRANSFER_HDR_SIZE;
 
 	buffer = shift_ptr(common_hdr, MAUSB_TRANSFER_HDR_SIZE);
 	data_written = mausb_data_iterator_write(iterator, buffer,
@@ -401,8 +412,17 @@ void mausb_receive_isoch_in_data(struct mausb_device *dev,
 {
 	struct ma_usb_hdr_common *common_hdr =
 			(struct ma_usb_hdr_common *)event->data.recv_buf;
-	struct ma_usb_hdr_transfer *transfer_hdr =
-					mausb_get_data_transfer_hdr(common_hdr);
+	struct ma_usb_hdr_transfer *transfer_hdr;
+
+	if (!common_hdr ||
+	    common_hdr->length < mausb_isoch_hdr_min_len(common_hdr)) {
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Isoch response too short: %u",
+				    common_hdr ? common_hdr->length : 0);
+		return;
+	}
+
+	transfer_hdr = mausb_get_data_transfer_hdr(common_hdr);
 
 	if (!(common_hdr->data.i_flags & MA_USB_DATA_IFLAGS_FMT_MASK)) {
 		/* Short ISO headers response */
