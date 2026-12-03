@@ -634,7 +634,7 @@ static void mausb_delete_madev(struct work_struct *work)
 	flush_workqueue(dev->workq);
 	destroy_workqueue(dev->workq);
 
-	mausb_clear_hcd_madev(dev->port_number);
+	mausb_clear_hcd_madev(dev->port_number, dev);
 
 	mausb_ring_buffer_cleanup(dev->ring_buffer);
 	mausb_ring_buffer_destroy(dev->ring_buffer);
