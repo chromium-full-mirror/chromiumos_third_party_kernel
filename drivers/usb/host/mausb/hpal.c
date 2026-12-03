@@ -341,6 +341,10 @@ static inline void mausb_port_has_changed_event(struct mausb_device *dev,
 	unsigned long flags;
 
 	spin_lock_irqsave(&mhcd->lock, flags);
+	if (dev->disconnecting) {
+		spin_unlock_irqrestore(&mhcd->lock, flags);
+		return;
+	}
 
 	status = mausb_get_first_free_port_number(&port_number);
 	if (status < 0) {
@@ -507,12 +511,17 @@ static void mausb_socket_disconnect_event(struct work_struct *work)
 						socket_disconnect_work);
 	struct mausb_event event;
 	struct mausb_ip_ctx *mgmt_channel;
+	unsigned long flags;
 	bool had_mgmt;
 	int status;
 	unsigned int i;
 
 	dev_info(mausb_host_dev.this_device, "Disconnect madev_addr=%d",
 		 dev->madev_addr);
+
+	spin_lock_irqsave(&mhcd->lock, flags);
+	dev->disconnecting = true;
+	spin_unlock_irqrestore(&mhcd->lock, flags);
 
 	/* Pair with smp_store_release() in mausb_init_ip_ctx(). */
 	mgmt_channel = smp_load_acquire(&dev->mgmt_channel);
@@ -555,18 +564,31 @@ static void mausb_socket_disconnect_event(struct work_struct *work)
 
 static void mausb_disconnect_ma_dev(struct mausb_device *dev)
 {
+	unsigned long flags;
+	bool no_usb_devs;
+
 	dev_info(mausb_host_dev.this_device, "Disconnecting MAUSB device madev_addr=%d",
 		 dev->madev_addr);
 
+	spin_lock_irqsave(&mhcd->lock, flags);
+	dev->disconnecting = true;
+	no_usb_devs = atomic_read(&dev->num_of_usb_devices) == 0;
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
 	if (!dev->dev_connected) {
 		dev_warn(mausb_host_dev.this_device, "MAUSB device is not connected");
-		kref_put(&dev->refcount, mausb_release_ma_dev_async);
+		if (dev->mgmt_channel)
+			queue_work(dev->workq, &dev->socket_disconnect_work);
 		return;
 	}
+
 	mausb_hcd_disconnect(dev->port_number, dev->dev_type, dev->dev_speed);
 
 	if (dev->dev_type == USB30HUB)
 		mausb_hcd_disconnect(dev->port_number, USB20HUB, HIGH_SPEED);
+
+	if (no_usb_devs && dev->mgmt_channel)
+		queue_work(dev->workq, &dev->socket_disconnect_work);
 }
 
 static void mausb_hcd_disconnect_event(struct work_struct *work)
@@ -710,14 +732,14 @@ static void mausb_heartbeat_timer_func(struct timer_list *timer)
 	}
 }
 
-static struct mausb_device *
-mausb_create_madev(struct mausb_device_address dev_addr, u8 madev_address,
-		   int *status)
+static int mausb_create_madev(struct mausb_device_address dev_addr,
+			      u8 madev_address)
 {
 	struct mausb_device *dev;
 	unsigned long flags;
 	char workq_name[16];
 	struct workqueue_struct *workq;
+	int error;
 
 	memset(workq_name, 0, sizeof(workq_name));
 	sprintf(workq_name, "%x", madev_address);
@@ -727,42 +749,14 @@ mausb_create_madev(struct mausb_device_address dev_addr, u8 madev_address,
 		 workq_name);
 
 	workq = alloc_ordered_workqueue(workq_name, WQ_MEM_RECLAIM);
-	if (!workq) {
-		*status = -ENOMEM;
-		return NULL;
-	}
+	if (!workq)
+		return -ENOMEM;
 
-	spin_lock_irqsave(&mss.lock, flags);
-
-	if (mss.deinit_in_progress) {
-		spin_unlock_irqrestore(&mss.lock, flags);
-		dev_alert(mausb_host_dev.this_device, "Device creating failed - mss deinit in progress");
-		flush_workqueue(workq);
-		destroy_workqueue(workq);
-		*status = -ESHUTDOWN;
-		return NULL;
-	}
-
-	dev = mausb_get_dev_from_addr_unsafe(madev_address);
-	if (dev) {
-		spin_unlock_irqrestore(&mss.lock, flags);
-		dev_warn(mausb_host_dev.this_device, "MAUSB device already connected, madev_address=%x",
-			 madev_address);
-		flush_workqueue(workq);
-		destroy_workqueue(workq);
-		*status = -EEXIST;
-		return NULL;
-	}
-
-	dev = kzalloc(sizeof(*dev), GFP_ATOMIC);
-
+	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
 	if (!dev) {
-		spin_unlock_irqrestore(&mss.lock, flags);
 		dev_alert(mausb_host_dev.this_device, "Could not allocate MAUSB device!");
-		flush_workqueue(workq);
-		destroy_workqueue(workq);
-		*status = -ENOMEM;
-		return NULL;
+		error = -ENOMEM;
+		goto err_workq;
 	}
 
 	dev_dbg(mausb_host_dev.this_device, "Create MAUSB device.");
@@ -795,6 +789,33 @@ mausb_create_madev(struct mausb_device_address dev_addr, u8 madev_address,
 	dev->madev_addr = madev_address;
 	dev->net_ns = get_net(current->nsproxy->net_ns);
 
+	error = mausb_init_ip_ctx(&dev->mgmt_channel, dev->net_ns,
+				  dev->dev_addr.ip.address,
+				  dev->dev_addr.ip.port.management, dev,
+				  mausb_ip_callback, MAUSB_MGMT_CHANNEL);
+	if (error) {
+		dev_err(mausb_host_dev.this_device, "Mgmt ip context init failed: error=%d",
+			error);
+		goto err_ip_ctx;
+	}
+
+	spin_lock_irqsave(&mss.lock, flags);
+
+	if (mss.deinit_in_progress) {
+		spin_unlock_irqrestore(&mss.lock, flags);
+		dev_alert(mausb_host_dev.this_device, "Device creating failed - mss deinit in progress");
+		error = -ESHUTDOWN;
+		goto err_destroy_ip;
+	}
+
+	if (mausb_get_dev_from_addr_unsafe(madev_address)) {
+		spin_unlock_irqrestore(&mss.lock, flags);
+		dev_warn(mausb_host_dev.this_device, "MAUSB device already connected, madev_address=%x",
+			 madev_address);
+		error = -EEXIST;
+		goto err_destroy_ip;
+	}
+
 	if (!list_empty(&mss.available_ring_buffers)) {
 		dev->ring_buffer = container_of(mss.available_ring_buffers.next,
 						struct mausb_ring_buffer,
@@ -808,9 +829,20 @@ mausb_create_madev(struct mausb_device_address dev_addr, u8 madev_address,
 
 	reinit_completion(&mss.empty);
 
+	mausb_ip_connect_async(dev->mgmt_channel);
+
 	spin_unlock_irqrestore(&mss.lock, flags);
 
-	return dev;
+	return 0;
+
+err_destroy_ip:
+	mausb_destroy_ip_ctx(dev->mgmt_channel);
+err_ip_ctx:
+	put_net(dev->net_ns);
+	kfree(dev);
+err_workq:
+	destroy_workqueue(workq);
+	return error;
 }
 
 void mausb_release_ma_dev_async(struct kref *kref)
@@ -826,7 +858,7 @@ void mausb_release_ma_dev_async(struct kref *kref)
 int mausb_initiate_dev_connection(struct mausb_device_address dev_addr,
 				  u8 madev_address)
 {
-	int error = 0;
+	int error;
 	struct mausb_device *dev;
 	unsigned long flags;
 
@@ -840,25 +872,12 @@ int mausb_initiate_dev_connection(struct mausb_device_address dev_addr,
 		return -EEXIST;
 	}
 
-	dev = mausb_create_madev(dev_addr, madev_address, &error);
-	if (!dev)
+	error = mausb_create_madev(dev_addr, madev_address);
+	if (error)
 		return error;
 
 	dev_info(mausb_host_dev.this_device, "New MAUSB device created madev_addr=%d",
 		 madev_address);
-
-	error = mausb_init_ip_ctx(&dev->mgmt_channel, dev->net_ns,
-				  dev->dev_addr.ip.address,
-				  dev->dev_addr.ip.port.management, dev,
-				  mausb_ip_callback, MAUSB_MGMT_CHANNEL);
-	if (error) {
-		dev_err(mausb_host_dev.this_device, "Mgmt ip context init failed: error=%d",
-			error);
-		kref_put(&dev->refcount, mausb_release_ma_dev_async);
-		return error;
-	}
-
-	mausb_ip_connect_async(dev->mgmt_channel);
 
 	return 0;
 }
