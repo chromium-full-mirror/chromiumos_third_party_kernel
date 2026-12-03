@@ -238,11 +238,10 @@ static int mausb_hub_update_device(struct usb_hcd *hcd, struct usb_device *dev,
 static int mausb_reset_device(struct usb_hcd *hcd, struct usb_device *dev);
 static int mausb_update_device(struct usb_hcd *hcd, struct usb_device *dev);
 
-static void mausb_print_urb(struct urb *request)
+static void mausb_print_urb(struct urb *request, u16 ep_handle)
 {
 	dev_vdbg(&request->dev->dev, "URB: urb=%p, ep_handle=%#x, packet_num=%d, setup_dma=%pad, is_setup_packet=%d, is_ep=%d, is_sg=%d, num_sgs=%d, num_mapped_sgs=%d, status=%d, is_transfer_buffer=%d, transfer_buffer_length=%d, is_transfer_dma=%pad, transfer_flags=%d, is_hcpriv=%d",
-		 request, ((struct mausb_endpoint_ctx *)
-			   request->ep->hcpriv)->ep_handle,
+		 request, ep_handle,
 		 request->number_of_packets, &request->setup_dma,
 		 request->setup_packet ? 1 : 0, request->ep ? 1 : 0,
 		 request->sg ? 1 : 0, request->num_sgs,
@@ -250,7 +249,7 @@ static void mausb_print_urb(struct urb *request)
 		 request->transfer_buffer ? 1 : 0,
 		 request->transfer_buffer_length,
 		 &request->transfer_dma, request->transfer_flags,
-		 (request->ep && request->ep->hcpriv) ? 1 : 0);
+		 (request->ep && READ_ONCE(request->ep->hcpriv)) ? 1 : 0);
 }
 
 static const struct hc_driver mausb_hc_driver = {
@@ -391,8 +390,8 @@ static struct mausb_usb_device_ctx *mausb_find_usb_device(struct mausb_dev
 	return NULL;
 }
 
-static struct mausb_device *mausb_get_hcd_madev(struct hub_ctx *hub,
-						u8 port_number)
+static struct mausb_device *mausb_find_hcd_madev(struct hub_ctx *hub,
+						 u8 port_number)
 {
 	struct mausb_device *ma_dev;
 	unsigned long flags;
@@ -406,10 +405,127 @@ static struct mausb_device *mausb_get_hcd_madev(struct hub_ctx *hub,
 	return ma_dev;
 }
 
+static void mausb_get_hcd_madev(struct mausb_device *ma_dev)
+{
+	if (ma_dev)
+		kref_get(&ma_dev->refcount);
+}
+
 static void mausb_put_hcd_madev(struct mausb_device *ma_dev)
 {
 	if (ma_dev)
 		kref_put(&ma_dev->refcount, mausb_release_ma_dev_async);
+}
+
+static void mausb_release_ep_ctx(struct kref *kref)
+{
+	struct mausb_endpoint_ctx *ep_ctx =
+		container_of(kref, struct mausb_endpoint_ctx, refcount);
+
+	mausb_put_usb_device(ep_ctx->usb_device_ctx);
+	mausb_put_hcd_madev(ep_ctx->ma_dev);
+	kfree(ep_ctx);
+}
+
+static struct mausb_endpoint_ctx *
+mausb_alloc_ep_ctx(struct mausb_device *ma_dev,
+		   struct mausb_usb_device_ctx *usb_dev_ctx)
+{
+	struct mausb_endpoint_ctx *ep_ctx;
+
+	ep_ctx = kzalloc(sizeof(*ep_ctx), GFP_ATOMIC);
+	if (!ep_ctx)
+		return NULL;
+
+	kref_init(&ep_ctx->refcount);
+	INIT_LIST_HEAD(&ep_ctx->list_entry);
+	mausb_get_usb_device(usb_dev_ctx);
+	mausb_get_hcd_madev(ma_dev);
+	ep_ctx->dev_handle = usb_dev_ctx->dev_handle;
+	ep_ctx->usb_device_ctx = usb_dev_ctx;
+	ep_ctx->ma_dev = ma_dev;
+
+	return ep_ctx;
+}
+
+struct mausb_endpoint_ctx *mausb_get_ep_ctx(struct usb_host_endpoint *ep)
+{
+	struct mausb_endpoint_ctx *ep_ctx;
+	unsigned long flags;
+
+	if (!ep)
+		return NULL;
+
+	spin_lock_irqsave(&mhcd->lock, flags);
+	ep_ctx = ep->hcpriv;
+	if (ep_ctx)
+		kref_get(&ep_ctx->refcount);
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
+	return ep_ctx;
+}
+
+void mausb_put_ep_ctx(struct mausb_endpoint_ctx *ep_ctx)
+{
+	if (ep_ctx)
+		kref_put(&ep_ctx->refcount, mausb_release_ep_ctx);
+}
+
+static int mausb_set_ep_ctx(struct usb_host_endpoint *ep,
+			    struct mausb_endpoint_ctx *ep_ctx)
+{
+	struct mausb_endpoint_ctx *old_ep_ctx;
+	unsigned long flags;
+
+	spin_lock_irqsave(&mhcd->lock, flags);
+	if (RB_EMPTY_NODE(&ep_ctx->usb_device_ctx->rb_node)) {
+		spin_unlock_irqrestore(&mhcd->lock, flags);
+		mausb_put_ep_ctx(ep_ctx);
+		return -ENODEV;
+	}
+	old_ep_ctx = ep->hcpriv;
+	if (old_ep_ctx) {
+		list_del_init(&old_ep_ctx->list_entry);
+		old_ep_ctx->ep = NULL;
+	}
+	ep_ctx->ep = ep;
+	list_add_tail(&ep_ctx->list_entry, &ep_ctx->usb_device_ctx->endpoints);
+	WRITE_ONCE(ep->hcpriv, ep_ctx);
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
+	mausb_put_ep_ctx(old_ep_ctx);
+	return 0;
+}
+
+static struct mausb_endpoint_ctx *
+mausb_detach_ep_ctx(struct usb_host_endpoint *ep)
+{
+	struct mausb_endpoint_ctx *ep_ctx;
+	unsigned long flags;
+
+	spin_lock_irqsave(&mhcd->lock, flags);
+	ep_ctx = ep->hcpriv;
+	if (ep_ctx) {
+		list_del_init(&ep_ctx->list_entry);
+		ep_ctx->ep = NULL;
+	}
+	WRITE_ONCE(ep->hcpriv, NULL);
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
+	return ep_ctx;
+}
+
+static bool mausb_is_ep_ctx_active(struct usb_host_endpoint *ep,
+				   struct mausb_endpoint_ctx *ep_ctx)
+{
+	unsigned long flags;
+	bool active;
+
+	spin_lock_irqsave(&mhcd->lock, flags);
+	active = (ep->hcpriv == ep_ctx);
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
+	return active;
 }
 
 static int mausb_insert_usb_device(struct mausb_dev *mdevs,
@@ -662,12 +778,7 @@ static int mausb_validate_urb(struct urb *urb)
 		return -EINVAL;
 	}
 
-	if (!urb->ep->hcpriv) {
-		dev_err(mausb_host_dev.this_device, "urb->ep->hcpriv is NULL");
-		return -EINVAL;
-	}
-
-	if (!urb->ep->enabled) {
+	if (!urb->ep || !urb->ep->enabled) {
 		dev_err(mausb_host_dev.this_device, "Endpoint not enabled");
 		return -EINVAL;
 	}
@@ -679,25 +790,35 @@ static int mausb_hcd_urb_enqueue(struct usb_hcd *hcd, struct urb *urb,
 {
 	struct mausb_endpoint_ctx *endpoint_ctx;
 	struct mausb_device	  *ma_dev;
+	u16 ep_handle;
+	int status;
 
 	if (mausb_validate_urb(urb) < 0) {
 		dev_err(&urb->dev->dev, "Hpal urb enqueue failed");
 		return -EPROTO;
 	}
 
-	endpoint_ctx = urb->ep->hcpriv;
+	endpoint_ctx = mausb_get_ep_ctx(urb->ep);
+	if (!endpoint_ctx) {
+		dev_err(mausb_host_dev.this_device, "urb->ep->hcpriv is NULL");
+		dev_err(&urb->dev->dev, "Hpal urb enqueue failed");
+		return -EPROTO;
+	}
+
 	ma_dev = endpoint_ctx->ma_dev;
+	ep_handle = READ_ONCE(endpoint_ctx->ep_handle);
 
 	urb->hcpriv = hcd;
 
 	dev_vdbg(&urb->dev->dev, "ep_handle=%#x, dev_handle=%#x, urb_reject=%d",
-		 endpoint_ctx->ep_handle, endpoint_ctx->dev_handle,
+		 ep_handle, endpoint_ctx->dev_handle,
 		 atomic_read(&urb->reject));
 
-	mausb_print_urb(urb);
+	mausb_print_urb(urb, ep_handle);
 
-	return mausb_data_req_enqueue_event(ma_dev, endpoint_ctx->ep_handle,
-					    urb);
+	status = mausb_data_req_enqueue_event(ma_dev, ep_handle, urb);
+	mausb_put_ep_ctx(endpoint_ctx);
+	return status;
 }
 
 static int mausb_hcd_urb_dequeue(struct usb_hcd *hcd, struct urb *urb,
@@ -716,10 +837,21 @@ static int mausb_hcd_urb_dequeue(struct usb_hcd *hcd, struct urb *urb,
 		return 0;
 	}
 
-	endpoint_ctx = urb->ep->hcpriv;
-	ma_dev	     = endpoint_ctx->ma_dev;
+	endpoint_ctx = mausb_get_ep_ctx(urb->ep);
+	if (!endpoint_ctx) {
+		mausb_uninit_data_iterator(&urb_ctx->iterator);
+		kfree(urb_ctx);
 
+		urb->status = status;
+		urb->actual_length = 0;
+		atomic_dec(&urb->use_count);
+		usb_hcd_giveback_urb(urb->hcpriv, urb, urb->status);
+		return 0;
+	}
+
+	ma_dev = endpoint_ctx->ma_dev;
 	queue_work(ma_dev->workq, &urb_ctx->work);
+	mausb_put_ep_ctx(endpoint_ctx);
 
 	return 0;
 }
@@ -1020,64 +1152,65 @@ static void mausb_free_dev(struct usb_hcd *hcd, struct usb_device *dev)
 	struct hub_ctx   *hub  = (struct hub_ctx *)hcd->hcd_priv;
 	struct mausb_device	    *ma_dev;
 	struct mausb_usb_device_ctx *usb_device_ctx;
-	struct mausb_endpoint_ctx   *ep_ctx = dev->ep0.hcpriv;
+	struct mausb_endpoint_ctx   *ep0_ctx = NULL;
+	struct mausb_endpoint_ctx   *ep_iter, *ep_tmp;
+	LIST_HEAD(detached_eps);
 
 	status = get_root_hub_port_number(dev, &port_number);
 	if (status < 0 || port_number >= NUMBER_OF_PORTS) {
 		dev_dbg(mausb_host_dev.this_device, "port_number out of range, port_number=%x",
 			port_number);
+		mausb_put_ep_ctx(mausb_detach_ep_ctx(&dev->ep0));
 		return;
 	}
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_err(mausb_host_dev.this_device, "MAUSB device not found on port_number=%d",
 			port_number);
-		if (ep_ctx) {
-			dev->ep0.hcpriv = NULL;
-			mausb_put_usb_device(ep_ctx->usb_device_ctx);
-			kfree(ep_ctx);
-		}
+		mausb_put_ep_ctx(mausb_detach_ep_ctx(&dev->ep0));
 		return;
 	}
 
 	usb_device_ctx = mausb_find_usb_device(&hub->ma_devs[port_number], dev);
 	if (!usb_device_ctx) {
 		dev_warn(mausb_host_dev.this_device, "device_ctx is not found");
-		if (ep_ctx) {
-			dev->ep0.hcpriv = NULL;
-			mausb_put_usb_device(ep_ctx->usb_device_ctx);
-			kfree(ep_ctx);
-		}
+		mausb_put_ep_ctx(mausb_detach_ep_ctx(&dev->ep0));
 		mausb_put_hcd_madev(ma_dev);
 		return;
 	}
 
 	dev_handle = usb_device_ctx->dev_handle;
 
+	spin_lock_irqsave(&mhcd->lock, flags);
+	erased = mausb_erase_usb_device_locked(&hub->ma_devs[port_number],
+					       usb_device_ctx);
+	list_splice_init(&usb_device_ctx->endpoints, &detached_eps);
+	list_for_each_entry(ep_iter, &detached_eps, list_entry) {
+		if (ep_iter->ep && ep_iter->ep->hcpriv == ep_iter)
+			WRITE_ONCE(ep_iter->ep->hcpriv, NULL);
+		if (ep_iter->ep == &dev->ep0)
+			ep0_ctx = ep_iter;
+		ep_iter->ep = NULL;
+	}
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
 	if (atomic_read(&ma_dev->unresponsive_client)) {
 		dev_err(mausb_host_dev.this_device, "Client is not responsive anymore - free usbdevice immediately");
-		if (ep_ctx) {
-			dev->ep0.hcpriv = NULL;
-			mausb_put_usb_device(ep_ctx->usb_device_ctx);
-			kfree(ep_ctx);
-		}
 		goto free_dev;
 	}
 
-	if (ep_ctx) {
+	if (ep0_ctx) {
+		u16 ep_handle = READ_ONCE(ep0_ctx->ep_handle);
+
 		mausb_epinactivate_event_to_user(ma_dev, dev_handle,
-						 ep_ctx->ep_handle);
+						 ep_handle);
 
 		mausb_cleartransfers_event_to_user(ma_dev, dev_handle,
-						   ep_ctx->ep_handle);
+						   ep_handle);
 
 		mausb_epdelete_event_to_user(ma_dev, dev_handle,
-					     ep_ctx->ep_handle);
-
-		dev->ep0.hcpriv = NULL;
-		mausb_put_usb_device(ep_ctx->usb_device_ctx);
-		kfree(ep_ctx);
+					     ep_handle);
 	} else {
 		dev_warn(mausb_host_dev.this_device, "ep_ctx is NULL: dev_handle=%#x",
 			 dev_handle);
@@ -1087,9 +1220,12 @@ static void mausb_free_dev(struct usb_hcd *hcd, struct usb_device *dev)
 		mausb_usbdevdisconnect_event_to_user(ma_dev, dev_handle);
 
 free_dev:
+	list_for_each_entry_safe(ep_iter, ep_tmp, &detached_eps, list_entry) {
+		list_del_init(&ep_iter->list_entry);
+		mausb_put_ep_ctx(ep_iter);
+	}
+
 	spin_lock_irqsave(&mhcd->lock, flags);
-	erased = mausb_erase_usb_device_locked(&hub->ma_devs[port_number],
-					       usb_device_ctx);
 	if (erased)
 		last_usb_dev =
 			atomic_sub_and_test(1, &ma_dev->num_of_usb_devices);
@@ -1141,6 +1277,7 @@ mausb_alloc_device_ctx(struct hub_ctx *hub, struct usb_device *dev,
 	usb_device_ctx->dev_addr   = dev;
 	usb_device_ctx->dev_handle = DEV_HANDLE_NOT_ASSIGNED;
 	usb_device_ctx->addressed  = false;
+	INIT_LIST_HEAD(&usb_device_ctx->endpoints);
 	kref_init(&usb_device_ctx->refcount);
 	RB_CLEAR_NODE(&usb_device_ctx->rb_node);
 
@@ -1163,11 +1300,13 @@ static int mausb_address_device(struct usb_hcd *hcd, struct usb_device *dev,
 				unsigned int timeout_ms)
 {
 	u8	port_number;
+	u16	ep_handle;
 	int	status;
+	unsigned long flags;
 	struct hub_ctx	*hub = (struct hub_ctx *)hcd->hcd_priv;
 	struct mausb_device	    *ma_dev;
 	struct mausb_usb_device_ctx *usb_device_ctx;
-	struct mausb_endpoint_ctx   *endpoint_ctx;
+	struct mausb_endpoint_ctx   *endpoint_ctx = NULL;
 
 	status = get_root_hub_port_number(dev, &port_number);
 	if (status < 0 || port_number >= NUMBER_OF_PORTS) {
@@ -1176,7 +1315,7 @@ static int mausb_address_device(struct usb_hcd *hcd, struct usb_device *dev,
 		return -EINVAL;
 	}
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_warn(&dev->dev, "MAUSB device not found on port_number=%d",
 			 port_number);
@@ -1213,7 +1352,7 @@ static int mausb_address_device(struct usb_hcd *hcd, struct usb_device *dev,
 			goto out;
 	}
 
-	endpoint_ctx = dev->ep0.hcpriv;
+	endpoint_ctx = mausb_get_ep_ctx(&dev->ep0);
 	if (!endpoint_ctx) {
 		dev_err(&dev->dev, "endpoint_ctx is NULL: dev_handle=%#x",
 			usb_device_ctx->dev_handle);
@@ -1221,21 +1360,32 @@ static int mausb_address_device(struct usb_hcd *hcd, struct usb_device *dev,
 		goto out;
 	}
 
+	ep_handle = READ_ONCE(endpoint_ctx->ep_handle);
+
 	/*
 	 * If endpoint handle of usb 2.0 device is already modified,
 	 * do not modify it again.
 	 */
-	if (dev->speed < USB_SPEED_SUPER && endpoint_ctx->ep_handle != 0) {
+	if (dev->speed < USB_SPEED_SUPER && ep_handle != 0) {
 		status = 0;
 		goto out;
 	}
 
 	status = mausb_modifyep0_event_to_user(ma_dev,
 					       usb_device_ctx->dev_handle,
-					       &endpoint_ctx->ep_handle,
+					       &ep_handle,
 					       dev->ep0.desc.wMaxPacketSize);
+	if (status == 0) {
+		spin_lock_irqsave(&mhcd->lock, flags);
+		if (dev->ep0.hcpriv == endpoint_ctx)
+			WRITE_ONCE(endpoint_ctx->ep_handle, ep_handle);
+		else
+			status = -ENODEV;
+		spin_unlock_irqrestore(&mhcd->lock, flags);
+	}
 
 out:
+	mausb_put_ep_ctx(endpoint_ctx);
 	mausb_put_usb_device(usb_device_ctx);
 	mausb_put_hcd_madev(ma_dev);
 	return status;
@@ -1246,6 +1396,8 @@ static int mausb_add_endpoint(struct usb_hcd *hcd, struct usb_device *dev,
 {
 	int	status;
 	u8	port_number;
+	u16	ep_handle;
+	u16	dev_handle;
 	struct ma_usb_ephandlereq_desc_ss  descriptor_ss;
 	struct ma_usb_ephandlereq_desc_std descriptor;
 	struct hub_ctx		    *hub = (struct hub_ctx *)hcd->hcd_priv;
@@ -1260,7 +1412,7 @@ static int mausb_add_endpoint(struct usb_hcd *hcd, struct usb_device *dev,
 		return 0;
 	}
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_err(&dev->dev, "MAUSB device not found on port_number=%d",
 			port_number);
@@ -1274,17 +1426,11 @@ static int mausb_add_endpoint(struct usb_hcd *hcd, struct usb_device *dev,
 		return -ENODEV;
 	}
 
-	endpoint_ctx = kzalloc(sizeof(*endpoint_ctx), GFP_ATOMIC);
+	endpoint_ctx = mausb_alloc_ep_ctx(ma_dev, usb_dev_ctx);
 	if (!endpoint_ctx) {
 		status = -ENOMEM;
 		goto out;
 	}
-
-	mausb_get_usb_device(usb_dev_ctx);
-	endpoint_ctx->dev_handle	= usb_dev_ctx->dev_handle;
-	endpoint_ctx->usb_device_ctx	= usb_dev_ctx;
-	endpoint_ctx->ma_dev		= ma_dev;
-	endpoint->hcpriv		= endpoint_ctx;
 
 	if (dev->speed >= USB_SPEED_SUPER) {
 		mausb_init_superspeed_ep_descriptor(&descriptor_ss,
@@ -1306,15 +1452,18 @@ static int mausb_add_endpoint(struct usb_hcd *hcd, struct usb_device *dev,
 	}
 
 	if (status < 0) {
-		endpoint->hcpriv = NULL;
-		mausb_put_usb_device(endpoint_ctx->usb_device_ctx);
-		kfree(endpoint_ctx);
+		mausb_put_ep_ctx(endpoint_ctx);
 		goto out;
 	}
 
+	ep_handle = endpoint_ctx->ep_handle;
+	dev_handle = endpoint_ctx->dev_handle;
+	status = mausb_set_ep_ctx(endpoint, endpoint_ctx);
+	if (status < 0)
+		goto out;
+
 	dev_info(&dev->dev, "Endpoint added ep_handle=%#x, dev_handle=%#x",
-		 endpoint_ctx->ep_handle, endpoint_ctx->dev_handle);
-	status = 0;
+		 ep_handle, dev_handle);
 
 out:
 	mausb_put_usb_device(usb_dev_ctx);
@@ -1326,12 +1475,13 @@ static int mausb_drop_endpoint(struct usb_hcd *hcd, struct usb_device *dev,
 			       struct usb_host_endpoint *endpoint)
 {
 	u8	port_number;
+	u16	ep_handle;
 	int	status;
 	int	retries	    = 0;
 	struct hub_ctx		    *hub = (struct hub_ctx *)hcd->hcd_priv;
 	struct mausb_device	    *ma_dev;
 	struct mausb_usb_device_ctx *usb_dev_ctx;
-	struct mausb_endpoint_ctx   *endpoint_ctx = endpoint->hcpriv;
+	struct mausb_endpoint_ctx   *endpoint_ctx;
 
 	status = get_root_hub_port_number(dev, &port_number);
 	if (status < 0 || port_number >= NUMBER_OF_PORTS) {
@@ -1340,18 +1490,15 @@ static int mausb_drop_endpoint(struct usb_hcd *hcd, struct usb_device *dev,
 		return -EINVAL;
 	}
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_err(&dev->dev, "MAUSB device not found on port_number=%d",
 			port_number);
-		if (endpoint_ctx) {
-			endpoint->hcpriv = NULL;
-			mausb_put_usb_device(endpoint_ctx->usb_device_ctx);
-			kfree(endpoint_ctx);
-		}
+		mausb_put_ep_ctx(mausb_detach_ep_ctx(endpoint));
 		return -ENODEV;
 	}
 
+	endpoint_ctx = mausb_detach_ep_ctx(endpoint);
 	if (!endpoint_ctx) {
 		dev_err(&dev->dev, "Endpoint context doesn't exist");
 		mausb_put_hcd_madev(ma_dev);
@@ -1361,37 +1508,34 @@ static int mausb_drop_endpoint(struct usb_hcd *hcd, struct usb_device *dev,
 	usb_dev_ctx = mausb_find_usb_device(&hub->ma_devs[port_number], dev);
 	if (!usb_dev_ctx) {
 		dev_err(&dev->dev, "Usb device context doesn't exist");
-		endpoint->hcpriv = NULL;
-		mausb_put_usb_device(endpoint_ctx->usb_device_ctx);
-		kfree(endpoint_ctx);
+		mausb_put_ep_ctx(endpoint_ctx);
 		mausb_put_hcd_madev(ma_dev);
 		return -ENODEV;
 	}
 
+	ep_handle = READ_ONCE(endpoint_ctx->ep_handle);
+
 	dev_info(&dev->dev, "Start dropping ep_handle=%#x, dev_handle=%#x",
-		 endpoint_ctx->ep_handle, endpoint_ctx->dev_handle);
+		 ep_handle, endpoint_ctx->dev_handle);
 
 	if (atomic_read(&ma_dev->unresponsive_client)) {
 		dev_err(&dev->dev, "Client is not responsive anymore - drop endpoint immediately");
-		endpoint->hcpriv = NULL;
-		mausb_put_usb_device(endpoint_ctx->usb_device_ctx);
-		kfree(endpoint_ctx);
 		status = -ESHUTDOWN;
 		goto out;
 	}
 
 	mausb_epinactivate_event_to_user(ma_dev, usb_dev_ctx->dev_handle,
-					 endpoint_ctx->ep_handle);
+					 ep_handle);
 
 	if (!usb_endpoint_xfer_isoc(&endpoint->desc))
 		mausb_cleartransfers_event_to_user(ma_dev,
 						   usb_dev_ctx->dev_handle,
-						   endpoint_ctx->ep_handle);
+						   ep_handle);
 
 	while (true) {
 		status = mausb_epdelete_event_to_user(ma_dev,
 						      usb_dev_ctx->dev_handle,
-						      endpoint_ctx->ep_handle);
+						      ep_handle);
 		if (status == -EBUSY) {
 			if (++retries < MAUSB_BUSY_RETRIES_COUNT) {
 				usleep_range(9000, 10000);
@@ -1405,13 +1549,10 @@ static int mausb_drop_endpoint(struct usb_hcd *hcd, struct usb_device *dev,
 	}
 
 	dev_info(&dev->dev, "Endpoint dropped ep_handle=%#x, dev_handle=%#x",
-		 endpoint_ctx->ep_handle, endpoint_ctx->dev_handle);
-
-	endpoint->hcpriv = NULL;
-	mausb_put_usb_device(endpoint_ctx->usb_device_ctx);
-	kfree(endpoint_ctx);
+		 ep_handle, endpoint_ctx->dev_handle);
 
 out:
+	mausb_put_ep_ctx(endpoint_ctx);
 	mausb_put_usb_device(usb_dev_ctx);
 	mausb_put_hcd_madev(ma_dev);
 	return status;
@@ -1487,15 +1628,9 @@ static int mausb_device_assign_dev_handle(struct usb_hcd *hcd,
 	dev_vdbg(mausb_host_dev.this_device, "dev_handle=%#x",
 		 usb_device_ctx->dev_handle);
 
-	endpoint_ctx = kzalloc(sizeof(*endpoint_ctx), GFP_ATOMIC);
+	endpoint_ctx = mausb_alloc_ep_ctx(ma_dev, usb_device_ctx);
 	if (!endpoint_ctx)
 		return -ENOMEM;
-
-	mausb_get_usb_device(usb_device_ctx);
-	endpoint_ctx->dev_handle     = usb_device_ctx->dev_handle;
-	endpoint_ctx->ma_dev	     = ma_dev;
-	endpoint_ctx->usb_device_ctx = usb_device_ctx;
-	dev->ep0.hcpriv		     = endpoint_ctx;
 
 	mausb_init_standard_ep_descriptor(&descriptor, &dev->ep0.desc);
 
@@ -1505,13 +1640,11 @@ static int mausb_device_assign_dev_handle(struct usb_hcd *hcd,
 					      &descriptor,
 					      &endpoint_ctx->ep_handle);
 	if (status < 0) {
-		dev->ep0.hcpriv = NULL;
-		mausb_put_usb_device(endpoint_ctx->usb_device_ctx);
-		kfree(endpoint_ctx);
+		mausb_put_ep_ctx(endpoint_ctx);
 		return status;
 	}
 
-	return 0;
+	return mausb_set_ep_ctx(&dev->ep0, endpoint_ctx);
 }
 
 static int mausb_enable_device(struct usb_hcd *hcd, struct usb_device *dev)
@@ -1529,7 +1662,7 @@ static int mausb_enable_device(struct usb_hcd *hcd, struct usb_device *dev)
 		return -EINVAL;
 	}
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_err(mausb_host_dev.this_device, "MAUSB device not found on port_number=%d",
 			port_number);
@@ -1592,7 +1725,7 @@ static int mausb_update_device(struct usb_hcd *hcd, struct usb_device *dev)
 		return -EINVAL;
 	}
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_err(mausb_host_dev.this_device, "MAUSB device not found on port_number=%d",
 			port_number);
@@ -1645,7 +1778,7 @@ static int mausb_hub_update_device(struct usb_hcd *hcd, struct usb_device *dev,
 		return 0;
 	}
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_err(mausb_host_dev.this_device, "MAUSB device not found on port_number=%d",
 			port_number);
@@ -1702,8 +1835,11 @@ static void mausb_endpoint_reset(struct usb_hcd *hcd,
 	int epnum;
 	int is_out;
 	u16	dev_handle;
+	u16	ep_handle;
+	u16	new_ep_handle;
 	u8	tsp;
 	u8	port_number;
+	unsigned long flags;
 	struct hub_ctx		    *hub;
 	struct mausb_device	    *ma_dev;
 	struct mausb_usb_device_ctx *usb_device_ctx;
@@ -1712,27 +1848,30 @@ static void mausb_endpoint_reset(struct usb_hcd *hcd,
 	struct ma_usb_ephandlereq_desc_ss  descriptor_ss;
 	struct ma_usb_ephandlereq_desc_std descriptor;
 
-	ep_ctx = endpoint->hcpriv;
+	ep_ctx = mausb_get_ep_ctx(endpoint);
 	if (!ep_ctx)
 		return;
 
 	usb_device_ctx	= ep_ctx->usb_device_ctx;
 	dev_handle	= usb_device_ctx->dev_handle;
 	dev		= usb_device_ctx->dev_addr;
+	ep_handle	= READ_ONCE(ep_ctx->ep_handle);
 
 	status = get_root_hub_port_number(dev, &port_number);
 	if (status < 0 || port_number >= NUMBER_OF_PORTS) {
 		dev_dbg(&dev->dev, "port_number out of range, port_number=%x",
 			port_number);
+		mausb_put_ep_ctx(ep_ctx);
 		return;
 	}
 
 	hub = (struct hub_ctx *)hcd->hcd_priv;
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_err(&dev->dev, "MAUSB device not found on port_number=%d",
 			port_number);
+		mausb_put_ep_ctx(ep_ctx);
 		return;
 	}
 
@@ -1742,8 +1881,8 @@ static void mausb_endpoint_reset(struct usb_hcd *hcd,
 	tsp = (u8)(is_out ? dev->toggle[1] : dev->toggle[0]);
 
 	status = mausb_epreset_event_to_user(ma_dev, dev_handle,
-					     ep_ctx->ep_handle, tsp);
-	if (status < 0)
+					     ep_handle, tsp);
+	if (status < 0 || !mausb_is_ep_ctx_active(endpoint, ep_ctx))
 		goto out;
 
 	if (status != EUCLEAN) {
@@ -1754,7 +1893,7 @@ static void mausb_endpoint_reset(struct usb_hcd *hcd,
 		}
 
 		mausb_epactivate_event_to_user(ma_dev, dev_handle,
-					       ep_ctx->ep_handle);
+					       ep_handle);
 
 		goto out;
 	}
@@ -1763,32 +1902,53 @@ static void mausb_endpoint_reset(struct usb_hcd *hcd,
 		goto out;
 
 	status = mausb_epinactivate_event_to_user(ma_dev, dev_handle,
-						  ep_ctx->ep_handle);
-	if (status < 0)
+						  ep_handle);
+	if (status < 0 || !mausb_is_ep_ctx_active(endpoint, ep_ctx))
 		goto out;
 
 	status = mausb_epdelete_event_to_user(ma_dev, dev_handle,
-					      ep_ctx->ep_handle);
-	if (status < 0)
+					      ep_handle);
+	if (status < 0 || !mausb_is_ep_ctx_active(endpoint, ep_ctx))
 		goto out;
 
 	if (dev->speed >= USB_SPEED_SUPER) {
 		mausb_init_superspeed_ep_descriptor(&descriptor_ss,
 						    &endpoint->desc,
 						    &endpoint->ss_ep_comp);
-		mausb_ephandle_event_to_user(ma_dev, dev_handle,
-					     sizeof(descriptor_ss),
-					     &descriptor_ss,
-					     &ep_ctx->ep_handle);
+		status = mausb_ephandle_event_to_user(ma_dev, dev_handle,
+						      sizeof(descriptor_ss),
+						      &descriptor_ss,
+						      &new_ep_handle);
 	} else {
 		mausb_init_standard_ep_descriptor(&descriptor, &endpoint->desc);
-		mausb_ephandle_event_to_user(ma_dev, dev_handle,
-					     sizeof(descriptor), &descriptor,
-					     &ep_ctx->ep_handle);
+		status = mausb_ephandle_event_to_user(ma_dev, dev_handle,
+						      sizeof(descriptor),
+						      &descriptor,
+						      &new_ep_handle);
+	}
+
+	if (status == 0) {
+		bool installed = false;
+
+		spin_lock_irqsave(&mhcd->lock, flags);
+		if (endpoint->hcpriv == ep_ctx &&
+		    ep_ctx->ep_handle == ep_handle) {
+			WRITE_ONCE(ep_ctx->ep_handle, new_ep_handle);
+			installed = true;
+		}
+		spin_unlock_irqrestore(&mhcd->lock, flags);
+
+		if (!installed && !atomic_read(&ma_dev->unresponsive_client)) {
+			mausb_epinactivate_event_to_user(ma_dev, dev_handle,
+							 new_ep_handle);
+			mausb_epdelete_event_to_user(ma_dev, dev_handle,
+						     new_ep_handle);
+		}
 	}
 
 out:
 	mausb_put_hcd_madev(ma_dev);
+	mausb_put_ep_ctx(ep_ctx);
 }
 
 static int mausb_reset_device(struct usb_hcd *hcd, struct usb_device *dev)
@@ -1809,7 +1969,7 @@ static int mausb_reset_device(struct usb_hcd *hcd, struct usb_device *dev)
 		return -EINVAL;
 	}
 
-	ma_dev = mausb_get_hcd_madev(hub, port_number);
+	ma_dev = mausb_find_hcd_madev(hub, port_number);
 	if (!ma_dev) {
 		dev_err(mausb_host_dev.this_device, "MAUSB device not found on port_number=%d",
 			port_number);
