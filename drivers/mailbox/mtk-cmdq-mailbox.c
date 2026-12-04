@@ -440,6 +440,8 @@ static int cmdq_resume(struct device *dev)
 
 static int cmdq_remove(struct platform_device *pdev)
 {
+	cmdq_dump_debugfs_exit(platform_get_drvdata(pdev));
+
 	if (!IS_ENABLED(CONFIG_PM))
 		cmdq_runtime_suspend(&pdev->dev);
 
@@ -850,6 +852,8 @@ static int cmdq_probe(struct platform_device *pdev)
 			return PTR_ERR(cmdq_sec);
 		}
 	}
+
+	cmdq_dump_debugfs_init(cmdq);
 
 	return 0;
 }
