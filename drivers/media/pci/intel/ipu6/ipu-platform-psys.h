@@ -56,6 +56,8 @@ struct ipu_psys_ppg {
 	enum ipu_psys_ppg_state state;
 	u32 pri_base;
 	int pri_dynamic;
+	/* Driver-owned cached copy of pg->base_queue_id (shared DMA memory). */
+	u8 queue_id;
 };
 
 struct ipu_psys_buffer_set {

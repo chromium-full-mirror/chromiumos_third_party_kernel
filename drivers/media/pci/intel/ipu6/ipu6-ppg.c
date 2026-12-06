@@ -158,7 +158,6 @@ error:
 
 void ipu_psys_ppg_complete(struct ipu_psys *psys, struct ipu_psys_ppg *kppg)
 {
-	u8 queue_id;
 	int old_ppg_state;
 
 	if (!psys || !kppg)
@@ -167,16 +166,12 @@ void ipu_psys_ppg_complete(struct ipu_psys *psys, struct ipu_psys_ppg *kppg)
 	mutex_lock(&kppg->mutex);
 	old_ppg_state = kppg->state;
 	if (kppg->state == PPG_STATE_STOPPING) {
-		struct ipu_psys_kcmd tmp_kcmd = {
-			.kpg = kppg->kpg,
-		};
-
 		kppg->state = PPG_STATE_STOPPED;
 		ipu_psys_free_resources(&kppg->kpg->resource_alloc,
 					&psys->resource_pool_running);
-		queue_id = ipu_fw_psys_ppg_get_base_queue_id(&tmp_kcmd);
+		/* queue_id is driver-owned; pg is DMA-shared with firmware. */
 		ipu_psys_free_cmd_queue_resource(&psys->resource_pool_running,
-						 queue_id);
+						 kppg->queue_id);
 		pm_runtime_put(&psys->adev->dev);
 	} else {
 		if (kppg->state == PPG_STATE_SUSPENDING) {
@@ -383,9 +378,9 @@ int ipu_psys_ppg_stop(struct ipu_psys_ppg *kppg)
 				dev_err(&psys->adev->dev,
 					"ppg(%d) failed to resume\n", ppg_id);
 		} else if (kcmd != &kcmd_temp) {
-			ipu_psys_free_cmd_queue_resource(
-				&psys->resource_pool_running,
-				ipu_fw_psys_ppg_get_base_queue_id(kcmd));
+			/* queue_id is driver-owned; pg is DMA-shared with firmware. */
+			ipu_psys_free_cmd_queue_resource(&psys->resource_pool_running,
+							 kppg->queue_id);
 			ipu_psys_kcmd_complete(kppg, kcmd, 0);
 			dev_dbg(&psys->adev->dev,
 				"s_change:%s %p %d -> %d\n", __func__,
@@ -464,7 +459,7 @@ bool ipu_psys_ppg_enqueue_bufsets(struct ipu_psys_ppg *kppg)
 					break;
 				}
 
-				ret = ipu_fw_psys_ppg_enqueue_bufs(kcmd);
+				ret = ipu_fw_psys_ppg_enqueue_bufs(kcmd, kppg->queue_id);
 				if (ret) {
 					dev_err(&psys->adev->dev,
 						"kppg 0x%p fail to qbufset %d",
