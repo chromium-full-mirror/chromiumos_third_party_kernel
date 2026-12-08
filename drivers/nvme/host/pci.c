@@ -142,6 +142,7 @@ struct nvme_dev {
 	struct nvme_ctrl ctrl;
 	u32 last_ps;
 	bool hmb;
+	struct pci_saved_state *saved_state;
 
 	mempool_t *iod_mempool;
 
@@ -2633,16 +2634,30 @@ static u16 nvme_pci_reset_bridge_and_wait(struct pci_dev *bridge,
 	return rp_lnksta;
 }
 
-static int nvme_pci_restore_and_check(struct nvme_dev *dev,
-				      struct pci_saved_state *saved_state,
-				      u32 *csts)
+static void nvme_pci_store_saved_state(struct nvme_dev *dev)
+{
+	struct pci_dev *pdev = to_pci_dev(dev->dev);
+	struct pci_saved_state *state;
+
+	state = pci_store_saved_state(pdev);
+	if (!state) {
+		dev_warn(dev->ctrl.device, "failed to store saved PCI state\n");
+		return;
+	}
+
+	kfree(dev->saved_state);
+	dev->saved_state = state;
+}
+
+static int nvme_pci_restore_and_check(struct nvme_dev *dev, u32 *csts)
 {
 	struct pci_dev *pdev = to_pci_dev(dev->dev);
 
 	if (!pci_device_is_present(pdev))
 		return -ENODEV;
 
-	pci_load_saved_state(pdev, saved_state);
+	if (pci_load_saved_state(pdev, dev->saved_state))
+		return -ENODEV;
 	pci_restore_state(pdev);
 	if (pci_enable_device_mem(pdev))
 		return -ENODEV;
@@ -2661,17 +2676,14 @@ static int nvme_pci_recover_link(struct nvme_dev *dev)
 {
 	struct pci_dev *pdev = to_pci_dev(dev->dev);
 	struct pci_dev *bridge = pci_upstream_bridge(pdev);
-	struct pci_saved_state *saved_state;
 	u16 ep_lnksta = 0, rp_lnksta = 0;
 	u32 csts = ~0U;
-	int ret = 0;
 
 	pci_disable_device(pdev);
 
-	saved_state = pci_store_saved_state(pdev);
-	if (!saved_state) {
+	if (!dev->saved_state) {
 		dev_warn_ratelimited(dev->ctrl.device,
-				     "NVMe link recovery failed: unable to store saved PCI state\n");
+				     "NVMe link recovery failed: no saved PCI state\n");
 		return -ENODEV;
 	}
 
@@ -2692,18 +2704,16 @@ static int nvme_pci_recover_link(struct nvme_dev *dev)
 	pci_platform_power_transition(pdev, PCI_D3cold);
 	msleep(100);
 	pci_platform_power_transition(pdev, PCI_D0);
-	if (!nvme_pci_restore_and_check(dev, saved_state, &csts)) {
+	if (!nvme_pci_restore_and_check(dev, &csts)) {
 		pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &ep_lnksta);
 		dev_info(dev->ctrl.device,
 			 "NVMe endpoint recovery restored MMIO (CSTS=0x%x, EP_LNKSTA=0x%04x, RP_LNKSTA=0x%04x)\n",
 			 csts, ep_lnksta, rp_lnksta);
-		goto out;
+		return 0;
 	}
 
-	if (!bridge) {
-		ret = -ENODEV;
-		goto out;
-	}
+	if (!bridge)
+		return -ENODEV;
 
 	dev_warn_ratelimited(dev->ctrl.device,
 			     "NVMe endpoint still unreachable; resetting upstream bridge\n");
@@ -2724,22 +2734,18 @@ static int nvme_pci_recover_link(struct nvme_dev *dev)
 		rp_lnksta = nvme_pci_reset_bridge_and_wait(bridge, pdev);
 	}
 
-	if (nvme_pci_restore_and_check(dev, saved_state, &csts)) {
+	if (nvme_pci_restore_and_check(dev, &csts)) {
 		dev_warn_ratelimited(dev->ctrl.device,
 				     "NVMe link recovery failed (CSTS=0x%x, RP_LNKSTA=0x%04x)\n",
 				     csts, rp_lnksta);
-		ret = -ENODEV;
-		goto out;
+		return -ENODEV;
 	}
 
 	pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &ep_lnksta);
 	dev_info(dev->ctrl.device,
 		 "NVMe bridge reset recovered MMIO (CSTS=0x%x, EP_LNKSTA=0x%04x, RP_LNKSTA=0x%04x)\n",
 		 csts, ep_lnksta, rp_lnksta);
-
-out:
-	pci_load_and_free_saved_state(pdev, &saved_state);
-	return ret;
+	return 0;
 }
 
 static int nvme_pci_enable(struct nvme_dev *dev)
@@ -2811,7 +2817,10 @@ static int nvme_pci_enable(struct nvme_dev *dev)
 
 	nvme_map_cmb(dev);
 
-	pci_save_state(pdev);
+	if (pci_save_state(pdev))
+		dev_warn(dev->ctrl.device, "failed to save PCI state\n");
+	else
+		nvme_pci_store_saved_state(dev);
 
 	result = nvme_pci_configure_admin_queue(dev);
 	if (result)
@@ -2959,6 +2968,7 @@ static void nvme_pci_free_ctrl(struct nvme_ctrl *ctrl)
 
 	nvme_free_tagset(dev);
 	put_device(dev->dev);
+	kfree(dev->saved_state);
 	kfree(dev->queues);
 	kfree(dev);
 }
