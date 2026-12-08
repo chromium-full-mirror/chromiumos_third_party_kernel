@@ -290,17 +290,26 @@ static void mausb_process_user_finished(struct mausb_device *dev,
 static int mausb_send_mgmt_msg(struct mausb_device *dev,
 			       struct mausb_event *event)
 {
+	char hdr_buf[sizeof(event->mgmt.mgmt_hdr.hdr)] __aligned(4);
 	struct mausb_kvec_data_wrapper wrapper;
 	struct kvec kvec;
 	struct ma_usb_hdr_common *hdr;
 	int status;
 
-	hdr = (struct ma_usb_hdr_common *)event->mgmt.mgmt_hdr.hdr;
+	memcpy(hdr_buf, event->mgmt.mgmt_hdr.hdr, sizeof(hdr_buf));
+	hdr = (struct ma_usb_hdr_common *)hdr_buf;
+
+	if (hdr->length < sizeof(*hdr) || hdr->length > sizeof(hdr_buf)) {
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Invalid MGMT message length: %u",
+				    hdr->length);
+		return -EINVAL;
+	}
 
 	dev_vdbg(mausb_host_dev.this_device, "Sending event=%d, type=%d",
 		 event->type, hdr->type);
 
-	kvec.iov_base	 = hdr;
+	kvec.iov_base	 = hdr_buf;
 	kvec.iov_len	 = hdr->length;
 	wrapper.kvec	 = &kvec;
 	wrapper.kvec_num = 1;
@@ -1447,15 +1456,26 @@ int mausb_send_data(struct mausb_device *dev, enum mausb_channel channel_num,
 
 int mausb_send_transfer_ack(struct mausb_device *dev, struct mausb_event *event)
 {
+	char ack_buf[sizeof(event->data.hdr_ack)] __aligned(4);
 	struct ma_usb_hdr_common *ack_hdr;
 	struct kvec kvec;
 	struct mausb_kvec_data_wrapper data_to_send;
 	enum mausb_channel channel;
 
-	ack_hdr = (struct ma_usb_hdr_common *)(&event->data.hdr_ack);
+	memcpy(ack_buf, event->data.hdr_ack, sizeof(ack_buf));
+	ack_hdr = (struct ma_usb_hdr_common *)ack_buf;
+	if (ack_hdr->length == 0)
+		return 0;
+	if (ack_hdr->length < sizeof(*ack_hdr) ||
+	    ack_hdr->length > sizeof(ack_buf)) {
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Invalid transfer ack length: %u",
+				    ack_hdr->length);
+		return -EINVAL;
+	}
 
 	data_to_send.kvec	    = &kvec;
-	data_to_send.kvec->iov_base = ack_hdr;
+	data_to_send.kvec->iov_base = ack_buf;
 	data_to_send.kvec->iov_len  = ack_hdr->length;
 	data_to_send.kvec_num	    = 1;
 	data_to_send.length	    = ack_hdr->length;
@@ -1511,7 +1531,8 @@ int mausb_receive_data_msg(struct mausb_device *dev, struct mausb_event *event)
 	if (!mausb_isoch_data_event(event)) {
 		status = mausb_send_transfer_ack(dev, event);
 		if (status < 0) {
-			dev_warn(mausb_host_dev.this_device, "Sending acknowledgment failed");
+			dev_warn_ratelimited(mausb_host_dev.this_device,
+					     "Sending acknowledgment failed");
 			goto cleanup;
 		}
 	}
@@ -1703,6 +1724,7 @@ static void mausb_handle_receive_event(struct mausb_device *dev,
 {
 	struct mausb_event event;
 
+	memset(&event, 0, sizeof(event));
 	event.madev_addr = dev->madev_addr;
 
 	if (status <= 0) {
