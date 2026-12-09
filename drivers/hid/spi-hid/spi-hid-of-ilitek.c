@@ -11,6 +11,7 @@
 #include <linux/capability.h>
 #include <linux/cleanup.h>
 #include <linux/lockdep.h>
+#include <linux/overflow.h>
 #include <linux/uaccess.h>
 #include <asm/unaligned.h>
 
@@ -264,9 +265,11 @@ int ili_ice_mode_ctrl(bool enable, bool mcu)
 			cmd_open[0] = ICE_FAK_HEADER;
 		atomic_set(&ilits->ice_stat, ENABLE);
 
-		if (ilits->wrapper(cmd_open, sizeof(cmd_open), NULL, 0, OFF, OFF) < 0) {
+		ret = ilits->wrapper(cmd_open, sizeof(cmd_open), NULL, 0, OFF, OFF);
+		if (ret < 0) {
 			ILI_ERR("write ice mode cmd error\n");
 			atomic_set(&ilits->ice_stat, DISABLE);
+			return ret;
 		}
 		ilits->pll_clk_wakeup = false;
 	} else {
@@ -568,13 +571,18 @@ int ili_spi_ice_mode_read(u32 addr, u32 *data, int len, u8 msmode)
 
 int ili_set_bypass_mode(bool mcu)
 {
+	int ret;
+
 	if (atomic_read(&ilits->ice_stat)) {
 		ILI_INFO("ice mode already enabled\n");
 		return 0;
 	}
 
-	if (ili_ice_mode_ctrl(ENABLE, mcu) < 0)
+	ret = ili_ice_mode_ctrl(ENABLE, mcu);
+	if (ret < 0) {
 		ILI_ERR("Failed to write ice mode\n");
+		return ret;
+	}
 
 	/* set mspi 0 */
 	if (ili_ice_mode_write_by_mode(MSPI_REG, 0x00, 1, MASTER) < 0)
@@ -586,8 +594,11 @@ int ili_set_bypass_mode(bool mcu)
 	/* set client ic to ice mode */
 	atomic_set(&ilits->ice_stat, DISABLE);
 
-	if (ili_ice_mode_ctrl(ENABLE, mcu) < 0)
+	ret = ili_ice_mode_ctrl(ENABLE, mcu);
+	if (ret < 0) {
 		ILI_ERR("Failed to write ice mode\n");
+		return ret;
+	}
 
 	ILI_INFO("Set ByPass Mode\n");
 
@@ -1542,8 +1553,8 @@ static int ilitek_tddi_fw_iram_upgrade(u8 *pfw, bool mcu)
 				ili_reset_ctrl(ilits->reset);
 		}
 
-		ilits->ice_mode_ctrl(ENABLE, mcu, BOTH);
-
+		/* Capture ICE mode status so the error path below is active. */
+		ret = ilits->ice_mode_ctrl(ENABLE, mcu, BOTH);
 		if (ret < 0)
 			return -EFW_ICE_MODE;
 	} else {
@@ -2635,9 +2646,10 @@ int ili_spi_write_then_read_split(struct spi_device *spi,
 		const void *txbuf, unsigned int n_tx,
 		void *rxbuf, unsigned int n_rx)
 {
-	int status = -1, duplex_len = 0;
+	int status = -1;
+	unsigned int duplex_len = 0;
 	int xfercnt = 0, xferlen = 0, xferloop = 0;
-	int offset = 0;
+	unsigned int offset = 0;
 	u8 cmd = 0;
 	struct spi_message message;
 	struct spi_transfer xfer[DMA_TRANSFER_MAX_CHUNK];
@@ -2660,6 +2672,18 @@ int ili_spi_write_then_read_split(struct spi_device *spi,
 
 	switch (cmd) {
 	case SPI_WRITE:
+		/*
+		 * Enforce SPI_TX_BUF_SIZE before copying into ilits->spi_tx:
+		 * DMA_TRANSFER_MAX_CHUNK * DMA_TRANSFER_MAX_LEN (16 KiB)
+		 * exceeds the 6 KiB scratch buffer.
+		 */
+		if (n_tx > SPI_TX_BUF_SIZE) {
+			ILI_ERR("Tx length (%u) exceeds spi_tx buf (%d)\n",
+				n_tx, SPI_TX_BUF_SIZE);
+			status = -EINVAL;
+			break;
+		}
+
 		if (n_tx % DMA_TRANSFER_MAX_LEN)
 			xferloop = (n_tx / DMA_TRANSFER_MAX_LEN) + 1;
 		else
@@ -2686,9 +2710,10 @@ int ili_spi_write_then_read_split(struct spi_device *spi,
 		status = spi_sync(spi, &message);
 		break;
 	case SPI_READ:
-		if (n_tx > DMA_TRANSFER_MAX_LEN) {
-			ILI_ERR("Tx length must be lower than dma length (%d).\n",
-				DMA_TRANSFER_MAX_LEN);
+		if (n_tx > min_t(unsigned int, DMA_TRANSFER_MAX_LEN,
+				 SPI_TX_BUF_SIZE)) {
+			ILI_ERR("Tx length (%u) exceeds dma/spi_tx limit\n",
+				n_tx);
 			status = -EINVAL;
 			break;
 		}
@@ -2696,8 +2721,23 @@ int ili_spi_write_then_read_split(struct spi_device *spi,
 		if (!atomic_read(&ilits->ice_stat))
 			offset = 2;
 
+		/*
+		 * Validate total full-duplex DMA RX length
+		 * (n_tx + n_rx + offset) against SPI_RX_BUF_SIZE using
+		 * overflow-safe arithmetic before touching DMA buffers.
+		 * Because SPI_READ requires n_tx > 0, this also bounds the
+		 * post-transfer memcpy from spi_rx + offset + 1.
+		 */
+		if (check_add_overflow(n_tx, n_rx, &duplex_len) ||
+		    check_add_overflow(duplex_len, offset, &duplex_len) ||
+		    duplex_len > SPI_RX_BUF_SIZE) {
+			ILI_ERR("SPI read span exceeds spi_rx buf (tx=%u rx=%u off=%u)\n",
+				n_tx, n_rx, offset);
+			status = -EINVAL;
+			break;
+		}
+
 		memcpy(ilits->spi_tx, txbuf, n_tx);
-		duplex_len = n_tx + n_rx + offset;
 
 		if (duplex_len % DMA_TRANSFER_MAX_LEN)
 			xferloop = (duplex_len / DMA_TRANSFER_MAX_LEN) + 1;
@@ -3045,8 +3085,9 @@ int ilitek_spi_probe(struct spi_device *client)
 	ilits->skip_sync_cmd = DISABLE;
 #endif
 
-	if (ili_core_spi_setup(SPI_CLK) < 0)
-		return -EINVAL;
+	ret = ili_core_spi_setup(SPI_CLK);
+	if (ret < 0)
+		goto err_platform_probe;
 
 	ret = ilitek_plat_probe();
 	if (ret < 0) {
@@ -3077,7 +3118,7 @@ err_update_buf:
 	 * spi_hid_of_ilitek_plat_init() and spi-hid-core still reference
 	 * until spi_hid_of_remove() completes.
 	 */
-	return -ENOMEM;
+	return ret < 0 ? ret : -ENOMEM;
 }
 
 void ilitek_spi_remove(struct spi_device *spi)
@@ -3535,16 +3576,20 @@ ATTRIBUTE_GROUPS(ilitek);
 
 int ilitek_plat_probe(void)
 {
+	int ret;
+
 	ILI_INFO("platform probe\n");
 
-	if (ilitek_plat_gpio_register() < 0) {
+	ret = ilitek_plat_gpio_register();
+	if (ret < 0) {
 		ILI_ERR("Register gpio failed\n");
-		return -ENODEV;
+		return ret;
 	}
 
-	if (ili_tddi_init() < 0) {
+	ret = ili_tddi_init();
+	if (ret < 0) {
 		ILI_ERR("ILITEK Driver probe failed\n");
-		return -ENODEV;
+		return ret;
 	}
 
 	ILI_INFO("ILITEK Driver loaded successfully!\n");
@@ -3566,10 +3611,13 @@ int ilitek_plat_remove(void)
 
 int ilitek_plat_dev_init(struct spi_device *client)
 {
+	int ret;
+
 	ILI_INFO("ILITEK TP spi driver init\n");
-	if (ilitek_spi_probe(client) < 0) {
+	ret = ilitek_spi_probe(client);
+	if (ret < 0) {
 		ILI_ERR("ILITEK TP spi driver probe fail\n");
-		return -ENODEV;
+		return ret;
 	}
 	return 0;
 }
@@ -4142,6 +4190,12 @@ static int spi_hid_of_delayed_probe(struct spi_device *spi)
 	ret = spi_hid_core_probe(spi, &config->ops, &config->property_conf);
 	if (ret < 0) {
 		ILI_ERR("Hid spi plat probe error, remove registered resources\n");
+		/*
+		 * Clean up any platform buffers/wakelock allocated if
+		 * plat_init() succeeded before IRQ/power-up failed in
+		 * spi_hid_core_init(). ilitek_plat_remove() is idempotent.
+		 */
+		ilitek_plat_remove();
 		goto err_plat_dev_fail;
 	}
 
@@ -4153,6 +4207,8 @@ err_plat_dev_fail:
 
 static int spi_hid_of_ilitek_probe(struct spi_device *spi)
 {
+	int ret;
+
 	ilits = devm_kzalloc(&spi->dev, sizeof(*ilits), GFP_KERNEL);
 	if (!ilits)
 		return -ENOMEM;
@@ -4161,19 +4217,28 @@ static int spi_hid_of_ilitek_probe(struct spi_device *spi)
 	ilits->dp.spi = spi;
 	ilits->dp.core_probed = false;
 
-	if (spi_hid_of_delayed_probe(ilits->dp.spi) == 0) {
-		ilits->dp.core_probed = true;
+	ret = spi_hid_of_delayed_probe(ilits->dp.spi);
+	if (ret < 0) {
 		/*
-		 * Expose /proc/ilitek/ioctl (if enabled via Kconfig) only after
-		 * core probe succeeds so failed probes never leak a dangling
-		 * procfs entry. On panel-follower devices (e.g. padme),
-		 * spi_hid_core_probe() returns before deferred plat_init() runs,
-		 * so the node can exist before the IC is ready; the ioctl gates
-		 * (boot, wrapper, ice_stat) and fail-closed teardown in
-		 * ilitek_spi_remove() keep it safe.
+		 * Clear the global before devm frees ilits on probe failure so
+		 * later readers (procfs, sysfs, remove) never see a dangling
+		 * pointer.
 		 */
-		ili_node_init();
+		ilits = NULL;
+		return ret;
 	}
+
+	ilits->dp.core_probed = true;
+	/*
+	 * Expose /proc/ilitek/ioctl (if enabled via Kconfig) only after
+	 * core probe succeeds so failed probes never leak a dangling
+	 * procfs entry. On panel-follower devices (e.g. padme),
+	 * spi_hid_core_probe() returns before deferred plat_init() runs,
+	 * so the node can exist before the IC is ready; the ioctl gates
+	 * (boot, wrapper, ice_stat) and fail-closed teardown in
+	 * ilitek_spi_remove() keep it safe.
+	 */
+	ili_node_init();
 
 	return 0;
 }
