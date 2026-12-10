@@ -5,7 +5,9 @@
 #ifndef __MAUSB_HPAL_H__
 #define __MAUSB_HPAL_H__
 
+#include <linux/highmem.h>
 #include <linux/miscdevice.h>
+#include <linux/overflow.h>
 #include <linux/scatterlist.h>
 #include <linux/suspend.h>
 #include <linux/usb.h>
@@ -260,11 +262,8 @@ struct mausb_data_iter {
 	u32  buffer_len;
 	u32  offset;
 
-	struct scatterlist	*sg;
-	struct sg_mapping_iter	sg_iter;
-	bool		sg_started;
-	unsigned int	num_sgs;
-	unsigned int	flags;
+	struct scatterlist *sg;
+	unsigned int	   num_sgs;
 };
 
 struct mausb_payload_chunk {
@@ -283,8 +282,7 @@ u32 mausb_data_iterator_write(struct mausb_data_iter *iterator, void *buffer,
 
 void mausb_init_data_iterator(struct mausb_data_iter *iterator,
 			      void *buffer, u32 buffer_len,
-			      struct scatterlist *sg, unsigned int num_sgs,
-			      bool direction);
+			      struct scatterlist *sg, unsigned int num_sgs);
 void mausb_reset_data_iterator(struct mausb_data_iter *iterator);
 void mausb_uninit_data_iterator(struct mausb_data_iter *iterator);
 void mausb_data_iterator_seek(struct mausb_data_iter *iterator, u32 seek_delta);
