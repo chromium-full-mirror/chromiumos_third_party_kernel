@@ -146,13 +146,18 @@ struct mausb_endpoint_ctx {
 
 struct mausb_urb_ctx {
 	struct urb		*urb;
+	struct mausb_device	*dev;
 	struct mausb_data_iter	iterator;
 	struct rb_node		rb_node;
 	struct work_struct	work;
+	struct kref		refcount;
+	int			giveback_status;
+	bool			giveback;
 };
 
 int mausb_hcd_create_and_add(struct device *dev);
-void mausb_hcd_urb_complete(struct urb *urb, u32 actual_length, int status);
+void mausb_hcd_urb_complete(struct mausb_device *dev, struct urb *urb,
+			    u32 actual_length, int status);
 void mausb_clear_hcd_madev(u8 port_number, struct mausb_device *ma_dev);
 struct mausb_endpoint_ctx *mausb_get_ep_ctx(struct usb_host_endpoint *ep);
 void mausb_put_ep_ctx(struct mausb_endpoint_ctx *ep_ctx);

@@ -123,9 +123,19 @@ struct mausb_device {
 	bool		  disconnecting; /* Protected by mhcd->lock */
 };
 
-struct mausb_urb_ctx *mausb_find_urb_in_tree(struct urb *urb);
-struct mausb_urb_ctx *mausb_unlink_and_delete_urb_from_tree(struct urb *urb,
-							    int status);
+struct mausb_urb_ctx;
+struct usb_hcd;
+
+struct mausb_urb_ctx *mausb_get_urb_ctx(struct mausb_device *dev,
+					struct urb *urb);
+void mausb_put_urb_ctx(struct mausb_urb_ctx *urb_ctx);
+void mausb_complete_urb_ctx(struct mausb_urb_ctx *urb_ctx,
+			    u32 actual_length, int status);
+int mausb_dequeue_urb_from_tree(struct usb_hcd *hcd, struct urb *urb,
+				int status,
+				struct mausb_urb_ctx **urb_ctx_out);
+struct mausb_urb_ctx *mausb_delete_urb_from_tree(struct mausb_device *dev,
+						 struct urb *urb);
 struct mausb_device *mausb_get_dev_from_addr_unsafe(u8 madev_addr);
 
 static inline u64 mausb_event_id(struct mausb_device *dev)
@@ -173,8 +183,9 @@ static inline void mausb_remove_event(struct mausb_device *dev,
 
 void mausb_release_ma_dev_async(struct kref *kref);
 void mausb_on_madev_connected(struct mausb_device *dev);
-void mausb_complete_request(struct urb *urb, u32 actual_length, int status);
-void mausb_complete_urb(struct mausb_event *event);
+void mausb_complete_request(struct mausb_device *dev, struct urb *urb,
+			    u32 actual_length, int status);
+void mausb_complete_urb(struct mausb_device *dev, struct mausb_event *event);
 void mausb_reset_connection_timer(struct mausb_device *dev);
 void mausb_reset_heartbeat_cnt(void);
 void mausb_release_event_resources(struct mausb_event  *event);
@@ -315,8 +326,9 @@ void mausb_put_ring_buffer(struct mausb_ring_buffer *ring);
 int mausb_ring_buffer_put(struct mausb_ring_buffer *ring,
 			  struct mausb_event *event);
 int mausb_ring_buffer_move_tail(struct mausb_ring_buffer *ring, u32 count);
-void mausb_ring_buffer_cleanup(struct mausb_ring_buffer *ring);
-void mausb_cleanup_ring_buffer_event(struct mausb_event *event);
+void mausb_ring_buffer_cleanup(struct mausb_device *dev);
+void mausb_cleanup_ring_buffer_event(struct mausb_device *dev,
+				     struct mausb_event *event);
 void mausb_disconect_event_unsafe(struct mausb_ring_buffer *ring,
 				  uint8_t madev_addr);
 
