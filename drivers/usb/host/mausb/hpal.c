@@ -44,13 +44,66 @@ static inline struct mausb_urb_ctx *__mausb_find_urb_in_tree(struct urb *urb)
 	return NULL;
 }
 
-struct mausb_urb_ctx *mausb_find_urb_in_tree(struct urb *urb)
+static void mausb_urb_ctx_release(struct kref *kref)
+{
+	struct mausb_urb_ctx *urb_ctx =
+		container_of(kref, struct mausb_urb_ctx, refcount);
+	struct urb *urb = urb_ctx->urb;
+	bool giveback = urb_ctx->giveback;
+	int status = urb_ctx->giveback_status;
+
+	mausb_uninit_data_iterator(&urb_ctx->iterator);
+	kfree(urb_ctx);
+
+	if (giveback) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&mhcd->lock, flags);
+		usb_hcd_unlink_urb_from_ep(urb->hcpriv, urb);
+		spin_unlock_irqrestore(&mhcd->lock, flags);
+
+		atomic_dec(&urb->use_count);
+		usb_hcd_giveback_urb(urb->hcpriv, urb, status);
+	}
+}
+
+void mausb_put_urb_ctx(struct mausb_urb_ctx *urb_ctx)
+{
+	if (urb_ctx)
+		kref_put(&urb_ctx->refcount, mausb_urb_ctx_release);
+}
+
+/*
+ * Exclusive to the single caller that removed urb_ctx from mhcd->mausb_urbs.
+ * Keep urb->status at -EINPROGRESS until usb_hcd_giveback_urb() runs;
+ * kref_put() release/acquire ordering publishes actual_length and giveback*.
+ */
+void mausb_complete_urb_ctx(struct mausb_urb_ctx *urb_ctx,
+			    u32 actual_length, int status)
+{
+	struct urb *urb = urb_ctx->urb;
+
+	urb->actual_length = min(actual_length, urb->transfer_buffer_length);
+	urb_ctx->giveback_status = status;
+	urb_ctx->giveback = true;
+	mausb_put_urb_ctx(urb_ctx);
+}
+
+struct mausb_urb_ctx *mausb_get_urb_ctx(struct mausb_device *dev,
+					struct urb *urb)
 {
 	unsigned long flags;
 	struct mausb_urb_ctx *urb_ctx;
 
+	if (!dev || !urb)
+		return NULL;
+
 	spin_lock_irqsave(&mhcd->lock, flags);
-	urb_ctx =  __mausb_find_urb_in_tree(urb);
+	urb_ctx = __mausb_find_urb_in_tree(urb);
+	if (urb_ctx && urb_ctx->dev != dev)
+		urb_ctx = NULL;
+	if (urb_ctx)
+		kref_get(&urb_ctx->refcount);
 	spin_unlock_irqrestore(&mhcd->lock, flags);
 
 	return urb_ctx;
@@ -84,7 +137,8 @@ static void mausb_delete_urb_ctx_from_tree(struct mausb_urb_ctx *urb_ctx)
 	rb_erase(&urb_ctx->rb_node, &mhcd->mausb_urbs);
 }
 
-static struct mausb_urb_ctx *mausb_create_urb_ctx(struct urb *urb, int *status)
+static struct mausb_urb_ctx *mausb_create_urb_ctx(struct mausb_device *dev,
+						  struct urb *urb, int *status)
 {
 	struct mausb_urb_ctx *urb_ctx = NULL;
 
@@ -101,6 +155,8 @@ static struct mausb_urb_ctx *mausb_create_urb_ctx(struct urb *urb, int *status)
 	}
 
 	urb_ctx->urb = urb;
+	urb_ctx->dev = dev;
+	kref_init(&urb_ctx->refcount);
 	INIT_WORK(&urb_ctx->work, mausb_execute_urb_dequeue);
 
 	return urb_ctx;
@@ -141,49 +197,34 @@ static bool mausb_return_urb_ctx_to_tree(struct mausb_urb_ctx *urb_ctx,
 	return true;
 }
 
-static void mausb_complete_urbs_from_tree(void)
+static void mausb_complete_urbs_from_tree(struct mausb_device *dev)
 {
-	struct mausb_urb_ctx *urb_ctx = NULL;
-	struct urb	     *current_urb = NULL;
-	struct rb_node	     *current_node = NULL;
+	struct rb_node *node;
 	unsigned long flags;
-	int status = 0;
-	int ret;
 
 	dev_dbg(mausb_host_dev.this_device, "Completing all urbs from tree");
 
 	spin_lock_irqsave(&mhcd->lock, flags);
 
-	while ((current_node = rb_first(&mhcd->mausb_urbs))) {
-		urb_ctx = rb_entry(current_node, struct mausb_urb_ctx, rb_node);
+rescan:
+	for (node = rb_first(&mhcd->mausb_urbs); node; node = rb_next(node)) {
+		struct mausb_urb_ctx *urb_ctx =
+			rb_entry(node, struct mausb_urb_ctx, rb_node);
+		struct urb *current_urb = urb_ctx->urb;
 
-		current_urb = urb_ctx->urb;
+		if (urb_ctx->dev != dev)
+			continue;
+
 		mausb_delete_urb_ctx_from_tree(urb_ctx);
-		mausb_uninit_data_iterator(&urb_ctx->iterator);
-		kfree(urb_ctx);
-
-		ret = usb_hcd_check_unlink_urb(current_urb->hcpriv,
-					       current_urb, status);
-		if (ret == -EIDRM)
-			dev_warn(mausb_host_dev.this_device, "Urb=%p is already unlinked",
-				 current_urb);
-		else
-			usb_hcd_unlink_urb_from_ep(current_urb->hcpriv,
-						   current_urb);
-
 		spin_unlock_irqrestore(&mhcd->lock, flags);
 
 		/* Prepare urb for completion */
 		dev_dbg(mausb_host_dev.this_device, "Completing urb=%p",
 			current_urb);
-
-		current_urb->status	   = -EPROTO;
-		current_urb->actual_length = 0;
-		atomic_dec(&current_urb->use_count);
-		usb_hcd_giveback_urb(current_urb->hcpriv, current_urb,
-				     current_urb->status);
+		mausb_complete_urb_ctx(urb_ctx, 0, -EPROTO);
 
 		spin_lock_irqsave(&mhcd->lock, flags);
+		goto rescan;
 	}
 
 	spin_unlock_irqrestore(&mhcd->lock, flags);
@@ -191,15 +232,44 @@ static void mausb_complete_urbs_from_tree(void)
 	dev_dbg(mausb_host_dev.this_device, "Completed all urbs from tree");
 }
 
-/*After this function call only valid thing to do with urb is to give it back*/
-struct mausb_urb_ctx *mausb_unlink_and_delete_urb_from_tree(struct urb *urb,
-							    int status)
+int mausb_dequeue_urb_from_tree(struct usb_hcd *hcd, struct urb *urb,
+				int status,
+				struct mausb_urb_ctx **urb_ctx_out)
 {
-	struct mausb_urb_ctx *urb_ctx = NULL;
+	struct mausb_urb_ctx *urb_ctx;
 	unsigned long flags;
 	int ret;
 
+	*urb_ctx_out = NULL;
 	if (!urb) {
+		dev_warn(mausb_host_dev.this_device, "URB is NULL");
+		return -EINVAL;
+	}
+
+	spin_lock_irqsave(&mhcd->lock, flags);
+	ret = usb_hcd_check_unlink_urb(hcd, urb, status);
+	if (ret) {
+		spin_unlock_irqrestore(&mhcd->lock, flags);
+		return ret;
+	}
+
+	urb_ctx = __mausb_find_urb_in_tree(urb);
+	if (urb_ctx)
+		mausb_delete_urb_ctx_from_tree(urb_ctx);
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
+	*urb_ctx_out = urb_ctx;
+	return 0;
+}
+
+/* After this call only valid thing to do with urb_ctx is to complete it. */
+struct mausb_urb_ctx *mausb_delete_urb_from_tree(struct mausb_device *dev,
+						 struct urb *urb)
+{
+	struct mausb_urb_ctx *urb_ctx;
+	unsigned long flags;
+
+	if (!dev || !urb) {
 		dev_warn(mausb_host_dev.this_device, "URB is NULL");
 		return NULL;
 	}
@@ -207,18 +277,11 @@ struct mausb_urb_ctx *mausb_unlink_and_delete_urb_from_tree(struct urb *urb,
 	spin_lock_irqsave(&mhcd->lock, flags);
 
 	urb_ctx = __mausb_find_urb_in_tree(urb);
-	if (!urb_ctx) {
+	if (!urb_ctx || urb_ctx->dev != dev) {
 		dev_warn(mausb_host_dev.this_device, "Urb=%p not in tree", urb);
 		spin_unlock_irqrestore(&mhcd->lock, flags);
 		return NULL;
 	}
-
-	ret = usb_hcd_check_unlink_urb(urb->hcpriv, urb, status);
-
-	if (ret == -EIDRM)
-		dev_warn(&urb->dev->dev, "Urb=%p is already unlinked", urb);
-	else
-		usb_hcd_unlink_urb_from_ep(urb->hcpriv, urb);
 
 	mausb_delete_urb_ctx_from_tree(urb_ctx);
 
@@ -243,10 +306,12 @@ static void mausb_iterator_reset(struct mausb_device *dev,
 	struct urb	     *urb = (struct urb *)event->data.urb;
 	struct mausb_urb_ctx *urb_ctx;
 
-	urb_ctx = mausb_find_urb_in_tree(urb);
+	urb_ctx = mausb_get_urb_ctx(dev, urb);
 
-	if (urb_ctx)
+	if (urb_ctx) {
 		mausb_reset_data_iterator(&urb_ctx->iterator);
+		mausb_put_urb_ctx(urb_ctx);
+	}
 }
 
 static void mausb_iterator_seek(struct mausb_device *dev,
@@ -255,14 +320,16 @@ static void mausb_iterator_seek(struct mausb_device *dev,
 	struct urb	     *urb = (struct urb *)event->data.urb;
 	struct mausb_urb_ctx *urb_ctx;
 
-	urb_ctx = mausb_find_urb_in_tree(urb);
+	urb_ctx = mausb_get_urb_ctx(dev, urb);
 
-	if (urb_ctx)
+	if (urb_ctx) {
 		mausb_data_iterator_seek(&urb_ctx->iterator,
 					 event->data.iterator_seek_delta);
+		mausb_put_urb_ctx(urb_ctx);
+	}
 }
 
-void mausb_complete_urb(struct mausb_event *event)
+void mausb_complete_urb(struct mausb_device *dev, struct mausb_event *event)
 {
 	struct urb *urb = (struct urb *)event->data.urb;
 	u32 transfer_size = READ_ONCE(event->data.transfer_size);
@@ -273,7 +340,7 @@ void mausb_complete_urb(struct mausb_event *event)
 		 transfer_size, rem_transfer_size, event->status);
 	if (transfer_size >= rem_transfer_size)
 		actual_length = transfer_size - rem_transfer_size;
-	mausb_complete_request(urb, actual_length, event->status);
+	mausb_complete_request(dev, urb, actual_length, event->status);
 }
 
 static void mausb_delete_ma_dev(struct mausb_device *dev,
@@ -454,7 +521,7 @@ static void mausb_process_event(struct mausb_device *dev,
 		mausb_receive_data_msg(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_URB_COMPLETE:
-		mausb_complete_urb(event);
+		mausb_complete_urb(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_SEND_ACK:
 		mausb_send_transfer_ack(dev, event);
@@ -694,10 +761,12 @@ teardown:
 	mausb_clear_hcd_madev(dev->port_number, dev);
 
 	if (dev->ring_buffer) {
-		mausb_ring_buffer_cleanup(dev->ring_buffer);
+		mausb_ring_buffer_cleanup(dev);
 		mausb_put_ring_buffer(dev->ring_buffer);
 		dev->ring_buffer = NULL;
 	}
+
+	mausb_complete_urbs_from_tree(dev);
 
 	put_net(dev->net_ns);
 
@@ -730,7 +799,7 @@ static void mausb_heartbeat_work(struct work_struct *work)
 
 	dev_err(mausb_host_dev.this_device, "App is unresponsive - disconnect device");
 	atomic_set(&dev->unresponsive_client, 1);
-	mausb_complete_urbs_from_tree();
+	mausb_complete_urbs_from_tree(dev);
 	queue_work(dev->workq, &dev->socket_disconnect_work);
 	queue_work(dev->workq, &dev->hcd_disconnect_work);
 }
@@ -983,7 +1052,7 @@ int mausb_data_req_enqueue_event(struct mausb_device *dev, u16 ep_handle,
 	struct mausb_event mausb_event;
 	struct mausb_urb_ctx *urb_ctx;
 
-	urb_ctx = mausb_create_urb_ctx(request, &status);
+	urb_ctx = mausb_create_urb_ctx(dev, request, &status);
 	if (!urb_ctx)
 		return status;
 
@@ -1085,14 +1154,14 @@ err_unlink:
 	usb_hcd_unlink_urb_from_ep(request->hcpriv, request);
 err_unlock:
 	spin_unlock_irqrestore(&mhcd->lock, flags);
-	mausb_uninit_data_iterator(&urb_ctx->iterator);
-	kfree(urb_ctx);
+	mausb_put_urb_ctx(urb_ctx);
 	return status;
 }
 
-void mausb_complete_request(struct urb *urb, u32 actual_length, int status)
+void mausb_complete_request(struct mausb_device *dev, struct urb *urb,
+			    u32 actual_length, int status)
 {
-	mausb_hcd_urb_complete(urb, actual_length, status);
+	mausb_hcd_urb_complete(dev, urb, actual_length, status);
 }
 
 int mausb_signal_event(struct mausb_device *dev,
@@ -1247,15 +1316,7 @@ static void mausb_execute_urb_dequeue(struct work_struct *dequeue_work)
 
 complete_urb:
 	mausb_put_ep_ctx(ep_ctx);
-
-	/* Deallocate urb_ctx */
-	mausb_uninit_data_iterator(&urb_ctx->iterator);
-	kfree(urb_ctx);
-
-	urb->status	   = -EPROTO;
-	urb->actual_length = 0;
-	atomic_dec(&urb->use_count);
-	usb_hcd_giveback_urb(urb->hcpriv, urb, urb->status);
+	mausb_complete_urb_ctx(urb_ctx, 0, -EPROTO);
 }
 
 int mausb_initialize_mss(void)
@@ -1538,11 +1599,11 @@ int mausb_send_data_msg(struct mausb_device *dev, struct mausb_event *event)
 	if (event->status != 0) {
 		dev_err(mausb_host_dev.this_device, "Event %d failed with status %d",
 			event->type, event->status);
-		mausb_complete_urb(event);
+		mausb_complete_urb(dev, event);
 		return event->status;
 	}
 
-	urb_ctx = mausb_find_urb_in_tree((struct urb *)event->data.urb);
+	urb_ctx = mausb_get_urb_ctx(dev, (struct urb *)event->data.urb);
 
 	if (!urb_ctx) {
 		/* Transfer will be deleted from dequeue task */
@@ -1563,13 +1624,14 @@ int mausb_send_data_msg(struct mausb_device *dev, struct mausb_event *event)
 			status = mausb_send_out_data_msg(dev, event, urb_ctx);
 	}
 
+	mausb_put_urb_ctx(urb_ctx);
 	return status;
 }
 
 int mausb_receive_data_msg(struct mausb_device *dev, struct mausb_event *event)
 {
 	int status = 0;
-	struct mausb_urb_ctx *urb_ctx;
+	struct mausb_urb_ctx *urb_ctx = NULL;
 
 	dev_vdbg(mausb_host_dev.this_device, "Direction=%d",
 		 event->data.direction);
@@ -1583,7 +1645,7 @@ int mausb_receive_data_msg(struct mausb_device *dev, struct mausb_event *event)
 		}
 	}
 
-	urb_ctx = mausb_find_urb_in_tree((struct urb *)event->data.urb);
+	urb_ctx = mausb_get_urb_ctx(dev, (struct urb *)event->data.urb);
 	if (!urb_ctx) {
 		/* Transfer will be deleted from dequeue task */
 		dev_warn(mausb_host_dev.this_device, "Urb is already cancelled");
@@ -1603,6 +1665,7 @@ int mausb_receive_data_msg(struct mausb_device *dev, struct mausb_event *event)
 	}
 
 cleanup:
+	mausb_put_urb_ctx(urb_ctx);
 	mausb_release_event_resources(event);
 	return status;
 }
@@ -2162,12 +2225,12 @@ int mausb_ring_buffer_move_tail(struct mausb_ring_buffer *ring, u32 count)
 	return 0;
 }
 
-void mausb_ring_buffer_cleanup(struct mausb_ring_buffer *ring)
+void mausb_ring_buffer_cleanup(struct mausb_device *dev)
 {
 	struct mausb_event event;
 
-	while (mausb_ring_buffer_get(ring, &event) == 0)
-		mausb_cleanup_ring_buffer_event(&event);
+	while (mausb_ring_buffer_get(dev->ring_buffer, &event) == 0)
+		mausb_cleanup_ring_buffer_event(dev, &event);
 }
 
 static void mausb_ring_buffer_destroy(struct mausb_ring_buffer *ring)
@@ -2199,19 +2262,20 @@ void mausb_put_ring_buffer(struct mausb_ring_buffer *ring)
 		kref_put(&ring->refcount, mausb_ring_buffer_release);
 }
 
-void mausb_cleanup_ring_buffer_event(struct mausb_event *event)
+void mausb_cleanup_ring_buffer_event(struct mausb_device *dev,
+				     struct mausb_event *event)
 {
 	dev_dbg(mausb_host_dev.this_device, "Cleanup ring buffer event=%d",
 		event->type);
 	switch (event->type) {
 	case MAUSB_EVENT_TYPE_SEND_DATA_MSG:
-		mausb_cleanup_send_data_msg_event(event);
+		mausb_cleanup_send_data_msg_event(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_RECEIVED_DATA_MSG:
 		mausb_cleanup_received_data_msg_event(event);
 		break;
 	case MAUSB_EVENT_TYPE_DELETE_DATA_TRANSFER:
-		mausb_cleanup_delete_data_transfer_event(event);
+		mausb_cleanup_delete_data_transfer_event(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_NONE:
 		break;

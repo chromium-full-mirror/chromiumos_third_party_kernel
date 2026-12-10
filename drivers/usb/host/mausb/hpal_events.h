@@ -84,8 +84,10 @@ int mausb_cleartransfers_event_from_user(struct mausb_device *dev,
 					 struct mausb_event *event);
 
 void mausb_dev_reset_req_event(struct mausb_event *event);
-void mausb_cleanup_send_data_msg_event(struct mausb_event *event);
+void mausb_cleanup_send_data_msg_event(struct mausb_device *dev,
+				       struct mausb_event *event);
 void mausb_cleanup_received_data_msg_event(struct mausb_event *event);
-void mausb_cleanup_delete_data_transfer_event(struct mausb_event *event);
+void mausb_cleanup_delete_data_transfer_event(struct mausb_device *dev,
+					      struct mausb_event *event);
 
 #endif /* __MAUSB_HPAL_EVENTS_H__ */
