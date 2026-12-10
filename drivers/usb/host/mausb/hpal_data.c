@@ -51,6 +51,7 @@ void mausb_receive_in_data(struct mausb_event *event,
 	void *buffer;
 	u32 payload_size;
 	u32 data_written = 0;
+	u32 rem_transfer_size;
 
 	if (!common_hdr || common_hdr->length < MAUSB_TRANSFER_HDR_SIZE) {
 		dev_err_ratelimited(mausb_host_dev.this_device,
@@ -70,15 +71,23 @@ void mausb_receive_in_data(struct mausb_event *event,
 	dev_vdbg(mausb_host_dev.this_device, "data_written=%d, payload_size=%d",
 		 data_written, payload_size);
 
-	event->data.rem_transfer_size -= data_written;
+	rem_transfer_size = READ_ONCE(event->data.rem_transfer_size);
+
+	if (rem_transfer_size >= data_written)
+		rem_transfer_size -= data_written;
+	else
+		rem_transfer_size = 0;
+	event->data.rem_transfer_size = rem_transfer_size;
 
 	if (event->data.transfer_eot) {
+		u32 transfer_size = READ_ONCE(event->data.transfer_size);
+		u32 actual_length = 0;
+
 		dev_vdbg(mausb_host_dev.this_device, "transfer_size=%d, rem_transfer_size=%d, status=%d",
-			 event->data.transfer_size,
-			 event->data.rem_transfer_size, event->status);
-		mausb_complete_request(urb, event->data.transfer_size -
-				       event->data.rem_transfer_size,
-				       event->status);
+			 transfer_size, rem_transfer_size, event->status);
+		if (transfer_size >= rem_transfer_size)
+			actual_length = transfer_size - rem_transfer_size;
+		mausb_complete_request(urb, actual_length, event->status);
 	}
 }
 
@@ -208,9 +217,14 @@ void mausb_receive_out_data(struct mausb_event *event,
 		 event->status);
 
 	if (event->data.transfer_eot) {
-		mausb_complete_request(urb, urb->transfer_buffer_length -
-				       event->data.rem_transfer_size,
-				       event->status);
+		u32 rem_transfer_size =
+			READ_ONCE(event->data.rem_transfer_size);
+		u32 actual_length = 0;
+
+		if (urb->transfer_buffer_length >= rem_transfer_size)
+			actual_length = urb->transfer_buffer_length -
+					rem_transfer_size;
+		mausb_complete_request(urb, actual_length, event->status);
 	}
 }
 
