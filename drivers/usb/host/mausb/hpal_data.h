@@ -12,7 +12,8 @@
 int mausb_send_in_data_msg(struct mausb_device *dev, struct mausb_event *event,
 			   struct mausb_urb_ctx *urb_ctx);
 void mausb_receive_in_data(struct mausb_event *event,
-			   struct mausb_urb_ctx *urb_ctx);
+			   struct mausb_urb_ctx *urb_ctx,
+			   struct ma_usb_hdr_common *common_hdr);
 
 int mausb_send_out_data_msg(struct mausb_device *dev, struct mausb_event *event,
 			    struct mausb_urb_ctx *urb_ctx);
@@ -26,7 +27,8 @@ int mausb_send_isoch_in_msg(struct mausb_device *dev,
 			    struct mausb_urb_ctx *urb_ctx);
 void mausb_receive_isoch_in_data(struct mausb_device *dev,
 				 struct mausb_event *event,
-				 struct mausb_urb_ctx *urb_ctx);
+				 struct mausb_urb_ctx *urb_ctx,
+				 struct ma_usb_hdr_common *common_hdr);
 
 int mausb_send_isoch_out_msg(struct mausb_device *ma_dev,
 			     struct mausb_event *mausb_event,

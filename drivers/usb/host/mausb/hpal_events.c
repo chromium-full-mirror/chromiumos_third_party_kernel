@@ -34,10 +34,14 @@ static int mausb_mgmt_msg_received_event(struct mausb_event *event,
 	return status;
 }
 
-static int mausb_data_msg_received_event(struct mausb_event *event,
+static int mausb_data_msg_received_event(struct mausb_device *dev,
+					 struct mausb_event *event,
 					 struct ma_usb_hdr_common *hdr,
 					 enum mausb_channel channel)
 {
+	u32 id;
+	int ret;
+
 	if (mausb_isoch_transfer(hdr) ||
 	    hdr->length < MAUSB_TRANSFER_HDR_SIZE) {
 		dev_err_ratelimited(mausb_host_dev.this_device,
@@ -51,7 +55,6 @@ static int mausb_data_msg_received_event(struct mausb_event *event,
 	event->data.transfer_type = mausb_transfer_type_from_hdr(hdr);
 	event->data.device_id	  = (u16)((hdr->ssid << 8) | hdr->dev_addr);
 	event->data.ep_handle	  = hdr->handle.epv;
-	event->data.recv_buf	  = (uintptr_t)hdr;
 
 	memcpy(event->data.hdr, hdr, MAUSB_TRANSFER_HDR_SIZE);
 
@@ -62,13 +65,25 @@ static int mausb_data_msg_received_event(struct mausb_event *event,
 		       (size_t)(hdr->length - MAUSB_TRANSFER_HDR_SIZE));
 	}
 
+	/* Register last so a guessed ID cannot free hdr mid-copy. */
+	ret = mausb_register_recv_buf(dev, hdr, &id);
+	if (ret < 0) {
+		kfree(hdr);
+		return ret;
+	}
+	event->data.recv_buf = (uintptr_t)id;
+
 	return 0;
 }
 
-static int mausb_isoch_msg_received_event(struct mausb_event *event,
+static int mausb_isoch_msg_received_event(struct mausb_device *dev,
+					  struct mausb_event *event,
 					  struct ma_usb_hdr_common *hdr,
 					  enum mausb_channel channel)
 {
+	u32 id;
+	int ret;
+
 	if (!mausb_isoch_transfer(hdr) ||
 	    hdr->length < mausb_isoch_hdr_min_len(hdr)) {
 		dev_err_ratelimited(mausb_host_dev.this_device,
@@ -82,14 +97,22 @@ static int mausb_isoch_msg_received_event(struct mausb_event *event,
 	event->data.transfer_type = mausb_transfer_type_from_hdr(hdr);
 	event->data.device_id	  = (u16)((hdr->ssid << 8) | hdr->dev_addr);
 	event->data.ep_handle	  = hdr->handle.epv;
-	event->data.recv_buf	  = (uintptr_t)hdr;
 
 	memcpy(event->data.hdr, hdr, MAUSB_TRANSFER_HDR_SIZE);
+
+	/* Register last so a guessed ID cannot free hdr mid-copy. */
+	ret = mausb_register_recv_buf(dev, hdr, &id);
+	if (ret < 0) {
+		kfree(hdr);
+		return ret;
+	}
+	event->data.recv_buf = (uintptr_t)id;
 
 	return 0;
 }
 
-int mausb_msg_received_event(struct mausb_event *event,
+int mausb_msg_received_event(struct mausb_device *dev,
+			     struct mausb_event *event,
 			     struct ma_usb_hdr_common *hdr,
 			     enum mausb_channel channel)
 {
@@ -98,9 +121,9 @@ int mausb_msg_received_event(struct mausb_event *event,
 	if (mausb_is_management_hdr_type(hdr->type))
 		return mausb_mgmt_msg_received_event(event, hdr, channel);
 	else if (hdr->type == MA_USB_HDR_TYPE_DATA_RESP(TRANSFER))
-		return mausb_data_msg_received_event(event, hdr, channel);
+		return mausb_data_msg_received_event(dev, event, hdr, channel);
 	else if (hdr->type == MA_USB_HDR_TYPE_DATA_RESP(ISOCHTRANSFER))
-		return mausb_isoch_msg_received_event(event, hdr, channel);
+		return mausb_isoch_msg_received_event(dev, event, hdr, channel);
 
 	dev_warn_ratelimited(mausb_host_dev.this_device,
 			     "Unknown event type event=%d", hdr->type);
@@ -653,9 +676,10 @@ void mausb_cleanup_send_data_msg_event(struct mausb_device *dev,
 	mausb_complete_urb(dev, event);
 }
 
-void mausb_cleanup_received_data_msg_event(struct mausb_event *event)
+void mausb_cleanup_received_data_msg_event(struct mausb_device *dev,
+					   struct mausb_event *event)
 {
-	mausb_release_event_resources(event);
+	mausb_release_event_resources(dev, event);
 }
 
 void mausb_cleanup_delete_data_transfer_event(struct mausb_device *dev,
