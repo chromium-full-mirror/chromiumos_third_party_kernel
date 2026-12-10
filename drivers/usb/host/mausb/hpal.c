@@ -523,27 +523,20 @@ static void mausb_hpal_kernel_work(struct work_struct *work)
 	}
 }
 
-static void mausb_socket_disconnect_event(struct work_struct *work)
+static bool mausb_destroy_channels(struct mausb_device *dev)
 {
-	struct mausb_device *dev = container_of(work, struct mausb_device,
-						socket_disconnect_work);
-	struct mausb_event event;
 	struct mausb_ip_ctx *mgmt_channel;
 	unsigned long flags;
-	bool had_mgmt;
-	int status;
 	unsigned int i;
-
-	dev_info(mausb_host_dev.this_device, "Disconnect madev_addr=%d",
-		 dev->madev_addr);
 
 	spin_lock_irqsave(&mhcd->lock, flags);
 	dev->disconnecting = true;
 	spin_unlock_irqrestore(&mhcd->lock, flags);
 
+	mutex_lock(&dev->channel_lock);
+
 	/* Pair with smp_store_release() in mausb_init_ip_ctx(). */
 	mgmt_channel = smp_load_acquire(&dev->mgmt_channel);
-	had_mgmt = mgmt_channel != NULL;
 
 	/*
 	 * Destroy in connect-callback spawn order (mgmt -> ctrl -> bulk ->
@@ -565,15 +558,32 @@ static void mausb_socket_disconnect_event(struct work_struct *work)
 	for (i = 0; i < MAUSB_CHANNEL_MAP_LENGTH; ++i)
 		mausb_set_data_channel(dev, i, NULL);
 
-	if (had_mgmt) {
-		memset(&event, 0, sizeof(event));
-		event.type = MAUSB_EVENT_TYPE_NETWORK_DISCONNECTED;
-		event.data.device_id = dev->id;
+	mutex_unlock(&dev->channel_lock);
 
-		status = mausb_enqueue_event_to_user(dev, &event);
+	return mgmt_channel != NULL;
+}
 
-		dev_info(mausb_host_dev.this_device, "Network disconnected notification sent status=%d",
-			 status);
+static void mausb_socket_disconnect_event(struct work_struct *work)
+{
+	struct mausb_device *dev = container_of(work, struct mausb_device,
+						socket_disconnect_work);
+	struct mausb_event event;
+	int status;
+
+	dev_info(mausb_host_dev.this_device, "Disconnect madev_addr=%d",
+		 dev->madev_addr);
+
+	if (mausb_destroy_channels(dev)) {
+		if (dev->ring_buffer) {
+			memset(&event, 0, sizeof(event));
+			event.type = MAUSB_EVENT_TYPE_NETWORK_DISCONNECTED;
+			event.data.device_id = dev->id;
+
+			status = mausb_enqueue_event_to_user(dev, &event);
+
+			dev_info(mausb_host_dev.this_device, "Network disconnected notification sent status=%d",
+				 status);
+		}
 
 		dev_info(mausb_host_dev.this_device, "Releasing MAUSB device ref");
 		kref_put(&dev->refcount, mausb_release_ma_dev_async);
@@ -595,7 +605,7 @@ static void mausb_disconnect_ma_dev(struct mausb_device *dev)
 
 	if (!dev->dev_connected) {
 		dev_warn(mausb_host_dev.this_device, "MAUSB device is not connected");
-		if (dev->mgmt_channel)
+		if (READ_ONCE(dev->mgmt_channel))
 			queue_work(dev->workq, &dev->socket_disconnect_work);
 		return;
 	}
@@ -605,7 +615,7 @@ static void mausb_disconnect_ma_dev(struct mausb_device *dev)
 	if (dev->dev_type == USB30HUB)
 		mausb_hcd_disconnect(dev->port_number, USB20HUB, HIGH_SPEED);
 
-	if (no_usb_devs && dev->mgmt_channel)
+	if (no_usb_devs && READ_ONCE(dev->mgmt_channel))
 		queue_work(dev->workq, &dev->socket_disconnect_work);
 }
 
@@ -631,10 +641,10 @@ static void mausb_delete_madev(struct work_struct *work)
 	dev_info(mausb_host_dev.this_device, "Deleting MAUSB device madev_addr=%d",
 		 dev->madev_addr);
 
-	del_timer_sync(&dev->connection_timer);
+	timer_shutdown_sync(&dev->connection_timer);
 
 	/* Client IS responsive */
-	if (!atomic_read(&dev->unresponsive_client)) {
+	if (dev->ring_buffer && !atomic_read(&dev->unresponsive_client)) {
 		memset(&event, 0, sizeof(event));
 		event.type = MAUSB_EVENT_TYPE_DELETE_MA_DEV;
 		event.mgmt.delete_ma_dev.device_id = dev->id;
@@ -651,7 +661,7 @@ static void mausb_delete_madev(struct work_struct *work)
 		if (status < 0) {
 			mausb_remove_event(dev, &mausb_completion);
 			dev_err(mausb_host_dev.this_device, "Ring buffer full, enqueue failed");
-			return;
+			goto teardown;
 		}
 		dev_dbg(mausb_host_dev.this_device, "Deleting MAUSB device...");
 
@@ -671,19 +681,22 @@ static void mausb_delete_madev(struct work_struct *work)
 			 status);
 	}
 
+teardown:
+	mausb_remove_madev_from_list(dev->madev_addr);
 	flush_workqueue(dev->workq);
+	mausb_destroy_channels(dev);
 	destroy_workqueue(dev->workq);
 
 	mausb_clear_hcd_madev(dev->port_number, dev);
 
-	mausb_ring_buffer_cleanup(dev->ring_buffer);
-	mausb_ring_buffer_destroy(dev->ring_buffer);
-
-	mausb_remove_madev_from_list(dev->madev_addr);
+	if (dev->ring_buffer) {
+		mausb_ring_buffer_cleanup(dev->ring_buffer);
+		mausb_ring_buffer_destroy(dev->ring_buffer);
+		kfree(dev->ring_buffer);
+	}
 
 	put_net(dev->net_ns);
 
-	kfree(dev->ring_buffer);
 	kfree(dev);
 	mausb_signal_empty_mss();
 
@@ -797,6 +810,7 @@ static int mausb_create_madev(struct mausb_device_address dev_addr,
 	spin_lock_init(&dev->completion_events_lock);
 	spin_lock_init(&dev->num_of_user_events_lock);
 	spin_lock_init(&dev->connection_timer_lock);
+	mutex_init(&dev->channel_lock);
 
 	init_completion(&dev->user_finished_event);
 	atomic_set(&dev->unresponsive_client, 0);
