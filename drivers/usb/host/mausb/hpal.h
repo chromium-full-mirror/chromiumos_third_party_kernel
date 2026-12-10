@@ -12,6 +12,7 @@
 #include <linux/scatterlist.h>
 #include <linux/suspend.h>
 #include <linux/usb.h>
+#include <linux/xarray.h>
 
 #include "ip_link.h"
 #include "mausb_address.h"
@@ -107,6 +108,9 @@ struct mausb_device {
 	struct list_head completion_events;
 	spinlock_t	 completion_events_lock; /* Lock completion events */
 
+	struct xarray	 recv_buf_xa;
+	u32		 recv_buf_next_id;
+
 	struct completion user_finished_event;
 	u16		  num_of_user_events;
 	u16		  num_of_completed_events;
@@ -188,7 +192,9 @@ void mausb_complete_request(struct mausb_device *dev, struct urb *urb,
 void mausb_complete_urb(struct mausb_device *dev, struct mausb_event *event);
 void mausb_reset_connection_timer(struct mausb_device *dev);
 void mausb_reset_heartbeat_cnt(void);
-void mausb_release_event_resources(struct mausb_event  *event);
+int mausb_register_recv_buf(struct mausb_device *dev, void *buf, u32 *id);
+void mausb_release_event_resources(struct mausb_device *dev,
+				   struct mausb_event *event);
 int mausb_initialize_mss(void);
 void mausb_deinitialize_mss(void);
 int mausb_register_power_state_listener(void);
