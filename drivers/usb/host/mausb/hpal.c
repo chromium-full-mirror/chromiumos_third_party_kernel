@@ -265,14 +265,15 @@ static void mausb_iterator_seek(struct mausb_device *dev,
 void mausb_complete_urb(struct mausb_event *event)
 {
 	struct urb *urb = (struct urb *)event->data.urb;
+	u32 transfer_size = READ_ONCE(event->data.transfer_size);
+	u32 rem_transfer_size = READ_ONCE(event->data.rem_transfer_size);
+	u32 actual_length = 0;
 
 	dev_vdbg(mausb_host_dev.this_device, "URB complete request, transfer_size=%d, rem_transfer_size=%d, status=%d",
-		 event->data.transfer_size, event->data.rem_transfer_size,
-		 event->status);
-	mausb_complete_request(urb,
-			       event->data.transfer_size -
-			       event->data.rem_transfer_size,
-			       event->status);
+		 transfer_size, rem_transfer_size, event->status);
+	if (transfer_size >= rem_transfer_size)
+		actual_length = transfer_size - rem_transfer_size;
+	mausb_complete_request(urb, actual_length, event->status);
 }
 
 static void mausb_delete_ma_dev(struct mausb_device *dev,
