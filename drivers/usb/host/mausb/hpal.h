@@ -7,6 +7,7 @@
 
 #include <linux/highmem.h>
 #include <linux/miscdevice.h>
+#include <linux/mutex.h>
 #include <linux/overflow.h>
 #include <linux/scatterlist.h>
 #include <linux/suspend.h>
@@ -80,6 +81,7 @@ struct mausb_device {
 	struct mausb_ip_ctx *bulk_channel;
 	struct mausb_ip_ctx *isoch_channel;
 	struct mausb_ip_ctx *channel_map[MAUSB_CHANNEL_MAP_LENGTH];
+	struct mutex	    channel_lock; /* Serialize channel teardown */
 
 	struct work_struct work;
 	struct work_struct socket_disconnect_work;
