@@ -493,6 +493,7 @@ static void mausb_hpal_kernel_work(struct work_struct *work)
 	struct mausb_device *dev = container_of(work, struct mausb_device,
 						work);
 	struct mausb_event *event;
+	struct mausb_event local_event;
 	int status;
 	u16 i;
 	u16 events;
@@ -518,8 +519,11 @@ static void mausb_hpal_kernel_work(struct work_struct *work)
 
 	for (i = 0; i < events; ++i) {
 		event = mausb_ring_current_from_user(dev_mausb_ring);
+		memcpy(&local_event, event, sizeof(local_event));
+		/* Prevent reloading fields from the user-writable ring slot. */
+		barrier();
 		mausb_ring_next_from_user(dev_mausb_ring);
-		mausb_process_event(dev, event);
+		mausb_process_event(dev, &local_event);
 	}
 }
 
@@ -1549,12 +1553,12 @@ int mausb_send_data_msg(struct mausb_device *dev, struct mausb_event *event)
 
 	if (mausb_isoch_data_event(event)) {
 		if (event->data.direction == MAUSB_DATA_MSG_DIRECTION_IN)
-			status = mausb_send_isoch_in_msg(dev, event);
+			status = mausb_send_isoch_in_msg(dev, event, urb_ctx);
 		else
 			status = mausb_send_isoch_out_msg(dev, event, urb_ctx);
 	} else {
 		if (event->data.direction == MAUSB_DATA_MSG_DIRECTION_IN)
-			status = mausb_send_in_data_msg(dev, event);
+			status = mausb_send_in_data_msg(dev, event, urb_ctx);
 		else
 			status = mausb_send_out_data_msg(dev, event, urb_ctx);
 	}
@@ -1590,7 +1594,7 @@ int mausb_receive_data_msg(struct mausb_device *dev, struct mausb_event *event)
 		if (event->data.direction == MAUSB_DATA_MSG_DIRECTION_IN)
 			mausb_receive_isoch_in_data(dev, event, urb_ctx);
 		else
-			mausb_receive_isoch_out(event);
+			mausb_receive_isoch_out(event, urb_ctx);
 	} else {
 		if (event->data.direction == MAUSB_DATA_MSG_DIRECTION_IN)
 			mausb_receive_in_data(event, urb_ctx);
