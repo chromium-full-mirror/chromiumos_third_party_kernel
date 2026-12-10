@@ -8,6 +8,7 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/uaccess.h>
 
 #include "mausb_driver_status.h"
@@ -15,25 +16,41 @@
 #define MAUSB_KERNEL_DEV_NAME "mausb_host"
 #define MAUSB_READ_DEVICE_TIMEOUT_MS 500
 
+static void mausb_vm_open(struct vm_area_struct *vma)
+{
+	struct mausb_ring_buffer *ring = vma->vm_private_data;
+
+	if (!ring)
+		return;
+
+	mausb_get_ring_buffer(ring);
+	atomic_inc(&ring->vma_count);
+}
+
 static void mausb_vm_close(struct vm_area_struct *vma)
 {
-	struct mausb_ring_buffer *buffer = NULL, *next = NULL;
+	struct mausb_ring_buffer *ring = vma->vm_private_data;
+	bool detached = false;
 	unsigned long flags;
-	u64 ring_buffer_id = *(u64 *)(vma->vm_private_data);
 
-	dev_info(mausb_host_dev.this_device, "Releasing ring buffer with id: %llu",
-		 ring_buffer_id);
-	spin_lock_irqsave(&mss.lock, flags);
-	list_for_each_entry_safe(buffer, next, &mss.available_ring_buffers,
-				 list_entry) {
-		if (buffer->id == ring_buffer_id) {
-			list_del(&buffer->list_entry);
-			mausb_ring_buffer_destroy(buffer);
-			kfree(buffer);
-			break;
+	if (!ring)
+		return;
+
+	if (atomic_dec_and_lock_irqsave(&ring->vma_count, &mss.lock, flags)) {
+		if (!list_empty(&ring->list_entry)) {
+			list_del_init(&ring->list_entry);
+			detached = true;
 		}
+		spin_unlock_irqrestore(&mss.lock, flags);
 	}
-	spin_unlock_irqrestore(&mss.lock, flags);
+
+	if (detached) {
+		dev_info(mausb_host_dev.this_device,
+			 "Releasing ring buffer with id: %llu", ring->id);
+		mausb_put_ring_buffer(ring);
+	}
+
+	mausb_put_ring_buffer(ring);
 }
 
 /*
@@ -46,6 +63,7 @@ static vm_fault_t mausb_vm_fault(struct vm_fault *vmf)
 }
 
 static const struct vm_operations_struct mausb_vm_ops = {
+	.open  = mausb_vm_open,
 	.close = mausb_vm_close,
 	.fault = mausb_vm_fault,
 };
@@ -62,7 +80,6 @@ static int mausb_host_dev_open(struct inode *inode, struct file *filp)
 
 static int mausb_host_dev_release(struct inode *inode, struct file *filp)
 {
-	kfree(filp->private_data);
 	filp->private_data = NULL;
 
 	return 0;
@@ -226,6 +243,11 @@ static int mausb_mmap(struct file *filp, struct vm_area_struct *vma)
 	if (!(filp->f_mode & FMODE_WRITE))
 		return -EACCES;
 
+	if (size > mausb_ring_buffer_length()) {
+		dev_err(mausb_host_dev.this_device, "Invalid memory size to map");
+		return -EINVAL;
+	}
+
 	ring_buffer = kzalloc(sizeof(*ring_buffer), GFP_KERNEL);
 	if (!ring_buffer)
 		return -ENOMEM;
@@ -233,47 +255,34 @@ static int mausb_mmap(struct file *filp, struct vm_area_struct *vma)
 	ret = mausb_ring_buffer_init(ring_buffer);
 	if (ret < 0) {
 		dev_err(mausb_host_dev.this_device, "Ring buffer init failed");
-		goto release_ring_buffer;
+		kfree(ring_buffer);
+		return ret;
 	}
-
-	vma->vm_private_data = kzalloc(sizeof(ring_buffer->id), GFP_KERNEL);
-	if (!vma->vm_private_data) {
-		ret = -ENOMEM;
-		goto release_ring_buffer;
-	}
-
-	filp->private_data = vma->vm_private_data;
-
-	if (size > mausb_ring_buffer_length()) {
-		dev_err(mausb_host_dev.this_device, "Invalid memory size to map");
-		ret = -EINVAL;
-		goto release_ring_buffer;
-	}
-
-	vma->vm_ops = &mausb_vm_ops;
 
 	page = virt_to_page(ring_buffer->to_user_buffer);
 	ret = remap_pfn_range(vma, vma->vm_start, page_to_pfn(page), size,
 			      vma->vm_page_prot);
 	if (ret < 0) {
 		dev_err(mausb_host_dev.this_device, "Could not map the address area");
-		goto release_ring_buffer;
+		mausb_put_ring_buffer(ring_buffer);
+		return ret;
 	}
+
+	/* Hold one ref for the VMA and one for available_ring_buffers. */
+	atomic_set(&ring_buffer->vma_count, 1);
+	mausb_get_ring_buffer(ring_buffer);
+
+	vma->vm_ops = &mausb_vm_ops;
+	vma->vm_private_data = ring_buffer;
 
 	spin_lock_irqsave(&mss.lock, flags);
 	ring_buffer->id = mss.ring_buffer_id++;
-	*(u64 *)(vma->vm_private_data) = ring_buffer->id;
 	list_add_tail(&ring_buffer->list_entry, &mss.available_ring_buffers);
 	dev_info(mausb_host_dev.this_device, "Allocated ring buffer with id: %llu",
 		 ring_buffer->id);
 	spin_unlock_irqrestore(&mss.lock, flags);
 
 	return 0;
-
-release_ring_buffer:
-	mausb_ring_buffer_destroy(ring_buffer);
-	kfree(ring_buffer);
-	return ret;
 }
 
 static const struct file_operations mausb_host_dev_fops = {
