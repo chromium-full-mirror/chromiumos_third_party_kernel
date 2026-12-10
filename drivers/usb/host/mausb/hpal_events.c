@@ -647,9 +647,10 @@ int mausb_cleartransfers_event_from_user(struct mausb_device *dev,
 				  event->mgmt.clear_transfers.event_id);
 }
 
-void mausb_cleanup_send_data_msg_event(struct mausb_event *event)
+void mausb_cleanup_send_data_msg_event(struct mausb_device *dev,
+				       struct mausb_event *event)
 {
-	mausb_complete_urb(event);
+	mausb_complete_urb(dev, event);
 }
 
 void mausb_cleanup_received_data_msg_event(struct mausb_event *event)
@@ -657,25 +658,18 @@ void mausb_cleanup_received_data_msg_event(struct mausb_event *event)
 	mausb_release_event_resources(event);
 }
 
-void mausb_cleanup_delete_data_transfer_event(struct mausb_event *event)
+void mausb_cleanup_delete_data_transfer_event(struct mausb_device *dev,
+					      struct mausb_event *event)
 {
 	struct urb *urb = (struct urb *)event->data.urb;
 	struct mausb_urb_ctx *urb_ctx;
-	int status = 0;
 
-	urb_ctx = mausb_unlink_and_delete_urb_from_tree(urb, status);
+	urb_ctx = mausb_delete_urb_from_tree(dev, urb);
 	if (!urb_ctx) {
 		dev_warn(mausb_host_dev.this_device, "Urb=%p is not in tree",
 			 urb);
 		return;
 	}
 
-	/* Deallocate urb_ctx */
-	mausb_uninit_data_iterator(&urb_ctx->iterator);
-	kfree(urb_ctx);
-
-	urb->status = -EPROTO;
-	urb->actual_length = 0;
-	atomic_dec(&urb->use_count);
-	usb_hcd_giveback_urb(urb->hcpriv, urb, urb->status);
+	mausb_complete_urb_ctx(urb_ctx, 0, -EPROTO);
 }

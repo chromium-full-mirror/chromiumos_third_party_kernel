@@ -828,10 +828,14 @@ static int mausb_hcd_urb_dequeue(struct usb_hcd *hcd, struct urb *urb,
 	struct mausb_endpoint_ctx *endpoint_ctx;
 	struct mausb_device	  *ma_dev;
 	struct mausb_urb_ctx	  *urb_ctx;
+	int ret;
 
 	dev_info(&urb->dev->dev, "Urb=%p", urb);
 
-	urb_ctx = mausb_unlink_and_delete_urb_from_tree(urb, status);
+	ret = mausb_dequeue_urb_from_tree(hcd, urb, status, &urb_ctx);
+	if (ret)
+		return ret;
+
 	if (!urb_ctx) {
 		dev_warn(mausb_host_dev.this_device, "Urb=%p is not in tree",
 			 urb);
@@ -840,13 +844,7 @@ static int mausb_hcd_urb_dequeue(struct usb_hcd *hcd, struct urb *urb,
 
 	endpoint_ctx = mausb_get_ep_ctx(urb->ep);
 	if (!endpoint_ctx) {
-		mausb_uninit_data_iterator(&urb_ctx->iterator);
-		kfree(urb_ctx);
-
-		urb->status = status;
-		urb->actual_length = 0;
-		atomic_dec(&urb->use_count);
-		usb_hcd_giveback_urb(urb->hcpriv, urb, urb->status);
+		mausb_complete_urb_ctx(urb_ctx, 0, status);
 		return 0;
 	}
 
@@ -857,22 +855,13 @@ static int mausb_hcd_urb_dequeue(struct usb_hcd *hcd, struct urb *urb,
 	return 0;
 }
 
-void mausb_hcd_urb_complete(struct urb *urb, u32 actual_length, int status)
+void mausb_hcd_urb_complete(struct mausb_device *dev, struct urb *urb,
+			    u32 actual_length, int status)
 {
-	struct mausb_urb_ctx *urb_ctx =
-		mausb_unlink_and_delete_urb_from_tree(urb, status);
+	struct mausb_urb_ctx *urb_ctx = mausb_delete_urb_from_tree(dev, urb);
 
-	if (urb_ctx) {
-		mausb_uninit_data_iterator(&urb_ctx->iterator);
-		kfree(urb_ctx);
-
-		urb->status	   = status;
-		urb->actual_length = min(actual_length,
-					 urb->transfer_buffer_length);
-
-		atomic_dec(&urb->use_count);
-		usb_hcd_giveback_urb(urb->hcpriv, urb, urb->status);
-	}
+	if (urb_ctx)
+		mausb_complete_urb_ctx(urb_ctx, actual_length, status);
 }
 
 int mausb_hcd_create_and_add(struct device *dev)
