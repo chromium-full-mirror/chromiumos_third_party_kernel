@@ -416,9 +416,9 @@ int tpm_pm_suspend(struct device *dev)
 		tpm_put_ops(chip);
 	}
 
-suspended:
 	if (!rc)
 		chip->is_suspended = true;
+suspended:
 	return rc;
 }
 EXPORT_SYMBOL_GPL(tpm_pm_suspend);
