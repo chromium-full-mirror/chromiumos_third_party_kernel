@@ -59,7 +59,7 @@ void mausb_receive_in_data(struct mausb_event *event,
 				    "Data response too short: %u",
 				    common_hdr ? common_hdr->length : 0);
 		if (event->data.transfer_eot)
-			mausb_complete_request(urb, 0, -EPROTO);
+			mausb_complete_request(urb_ctx->dev, urb, 0, -EPROTO);
 		return;
 	}
 
@@ -88,7 +88,8 @@ void mausb_receive_in_data(struct mausb_event *event,
 			 transfer_size, rem_transfer_size, event->status);
 		if (transfer_size >= rem_transfer_size)
 			actual_length = transfer_size - rem_transfer_size;
-		mausb_complete_request(urb, actual_length, event->status);
+		mausb_complete_request(urb_ctx->dev, urb, actual_length,
+				       event->status);
 	}
 }
 
@@ -225,7 +226,8 @@ void mausb_receive_out_data(struct mausb_event *event,
 		if (urb->transfer_buffer_length >= rem_transfer_size)
 			actual_length = urb->transfer_buffer_length -
 					rem_transfer_size;
-		mausb_complete_request(urb, actual_length, event->status);
+		mausb_complete_request(urb_ctx->dev, urb, actual_length,
+				       event->status);
 	}
 }
 
@@ -768,5 +770,6 @@ void mausb_receive_isoch_out(struct mausb_event *event,
 	for (i = 0; i < urb->number_of_packets; ++i)
 		urb->iso_frame_desc[i].status = event->status;
 
-	mausb_complete_request(urb, event->data.payload_size, event->status);
+	mausb_complete_request(urb_ctx->dev, urb, event->data.payload_size,
+			       event->status);
 }
