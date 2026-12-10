@@ -9,7 +9,8 @@
 
 #define MANAGEMENT_EVENT_TIMEOUT 3000
 
-int mausb_msg_received_event(struct mausb_event *event,
+int mausb_msg_received_event(struct mausb_device *dev,
+			     struct mausb_event *event,
 			     struct ma_usb_hdr_common *hdr,
 			     enum mausb_channel channel);
 int mausb_usbdevhandle_event_to_user(struct mausb_device *dev,
@@ -86,7 +87,8 @@ int mausb_cleartransfers_event_from_user(struct mausb_device *dev,
 void mausb_dev_reset_req_event(struct mausb_event *event);
 void mausb_cleanup_send_data_msg_event(struct mausb_device *dev,
 				       struct mausb_event *event);
-void mausb_cleanup_received_data_msg_event(struct mausb_event *event);
+void mausb_cleanup_received_data_msg_event(struct mausb_device *dev,
+					   struct mausb_event *event);
 void mausb_cleanup_delete_data_transfer_event(struct mausb_device *dev,
 					      struct mausb_event *event);
 

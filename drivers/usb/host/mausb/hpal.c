@@ -292,12 +292,41 @@ struct mausb_urb_ctx *mausb_delete_urb_from_tree(struct mausb_device *dev,
 	return urb_ctx;
 }
 
-void mausb_release_event_resources(struct mausb_event *event)
+int mausb_register_recv_buf(struct mausb_device *dev, void *buf, u32 *id)
 {
-	struct ma_usb_hdr_common *receive_buffer = (struct ma_usb_hdr_common *)
-						    event->data.recv_buf;
+	int ret;
 
-	kfree(receive_buffer);
+	ret = xa_alloc_cyclic(&dev->recv_buf_xa, id, buf,
+			      XA_LIMIT(1, U32_MAX), &dev->recv_buf_next_id,
+			      GFP_KERNEL);
+	/* xa_alloc_cyclic() returns 1 on wrap; callers expect 0 on success. */
+	return ret < 0 ? ret : 0;
+}
+
+static void *mausb_take_recv_buf(struct mausb_device *dev, uintptr_t token)
+{
+	if (!token || token != (u32)token)
+		return NULL;
+
+	return xa_erase(&dev->recv_buf_xa, (unsigned long)token);
+}
+
+static void mausb_destroy_recv_buf_xa(struct mausb_device *dev)
+{
+	unsigned long index;
+	void *buf;
+
+	xa_for_each(&dev->recv_buf_xa, index, buf) {
+		xa_erase(&dev->recv_buf_xa, index);
+		kfree(buf);
+	}
+	xa_destroy(&dev->recv_buf_xa);
+}
+
+void mausb_release_event_resources(struct mausb_device *dev,
+				   struct mausb_event *event)
+{
+	kfree(mausb_take_recv_buf(dev, event->data.recv_buf));
 }
 
 static void mausb_iterator_reset(struct mausb_device *dev,
@@ -525,7 +554,7 @@ static void mausb_process_event(struct mausb_device *dev,
 		break;
 	case MAUSB_EVENT_TYPE_SEND_ACK:
 		mausb_send_transfer_ack(dev, event);
-		mausb_release_event_resources(event);
+		mausb_release_event_resources(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_ITERATOR_RESET:
 		mausb_iterator_reset(dev, event);
@@ -540,10 +569,10 @@ static void mausb_process_event(struct mausb_device *dev,
 		mausb_process_user_finished(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_RELEASE_EVENT_RESOURCES:
-		mausb_release_event_resources(event);
+		mausb_release_event_resources(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_NONE:
-		mausb_release_event_resources(event);
+		mausb_release_event_resources(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_MGMT_REQUEST_TIMED_OUT:
 		mausb_complete_timeout_event(dev, event);
@@ -767,6 +796,7 @@ teardown:
 	}
 
 	mausb_complete_urbs_from_tree(dev);
+	mausb_destroy_recv_buf_xa(dev);
 
 	put_net(dev->net_ns);
 
@@ -881,6 +911,8 @@ static int mausb_create_madev(struct mausb_device_address dev_addr,
 
 	INIT_LIST_HEAD(&dev->completion_events);
 	spin_lock_init(&dev->completion_events_lock);
+	xa_init_flags(&dev->recv_buf_xa, XA_FLAGS_ALLOC1);
+	dev->recv_buf_next_id = 1;
 	spin_lock_init(&dev->num_of_user_events_lock);
 	spin_lock_init(&dev->connection_timer_lock);
 	mutex_init(&dev->channel_lock);
@@ -1034,7 +1066,7 @@ int mausb_enqueue_event_to_user(struct mausb_device *dev,
 		 * URB-bearing events are unwound by their callers.
 		 */
 		if (event->type == MAUSB_EVENT_TYPE_RECEIVED_DATA_MSG)
-			mausb_release_event_resources(event);
+			mausb_release_event_resources(dev, event);
 		return status;
 	}
 
@@ -1632,9 +1664,12 @@ int mausb_receive_data_msg(struct mausb_device *dev, struct mausb_event *event)
 {
 	int status = 0;
 	struct mausb_urb_ctx *urb_ctx = NULL;
+	struct ma_usb_hdr_common *recv_buf;
 
 	dev_vdbg(mausb_host_dev.this_device, "Direction=%d",
 		 event->data.direction);
+
+	recv_buf = mausb_take_recv_buf(dev, event->data.recv_buf);
 
 	if (!mausb_isoch_data_event(event)) {
 		status = mausb_send_transfer_ack(dev, event);
@@ -1654,19 +1689,20 @@ int mausb_receive_data_msg(struct mausb_device *dev, struct mausb_event *event)
 
 	if (mausb_isoch_data_event(event)) {
 		if (event->data.direction == MAUSB_DATA_MSG_DIRECTION_IN)
-			mausb_receive_isoch_in_data(dev, event, urb_ctx);
+			mausb_receive_isoch_in_data(dev, event, urb_ctx,
+						    recv_buf);
 		else
 			mausb_receive_isoch_out(event, urb_ctx);
 	} else {
 		if (event->data.direction == MAUSB_DATA_MSG_DIRECTION_IN)
-			mausb_receive_in_data(event, urb_ctx);
+			mausb_receive_in_data(event, urb_ctx, recv_buf);
 		else
 			mausb_receive_out_data(event, urb_ctx);
 	}
 
 cleanup:
 	mausb_put_urb_ctx(urb_ctx);
-	mausb_release_event_resources(event);
+	kfree(recv_buf);
 	return status;
 }
 
@@ -1846,7 +1882,7 @@ static void mausb_handle_receive_event(struct mausb_device *dev,
 
 	mausb_reset_connection_timer(dev);
 
-	status = mausb_msg_received_event(&event,
+	status = mausb_msg_received_event(dev, &event,
 					  (struct ma_usb_hdr_common *)data,
 					  channel);
 	if (status == 0)
@@ -2272,7 +2308,7 @@ void mausb_cleanup_ring_buffer_event(struct mausb_device *dev,
 		mausb_cleanup_send_data_msg_event(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_RECEIVED_DATA_MSG:
-		mausb_cleanup_received_data_msg_event(event);
+		mausb_cleanup_received_data_msg_event(dev, event);
 		break;
 	case MAUSB_EVENT_TYPE_DELETE_DATA_TRANSFER:
 		mausb_cleanup_delete_data_transfer_event(dev, event);
