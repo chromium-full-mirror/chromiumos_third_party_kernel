@@ -866,7 +866,8 @@ void mausb_hcd_urb_complete(struct urb *urb, u32 actual_length, int status)
 		kfree(urb_ctx);
 
 		urb->status	   = status;
-		urb->actual_length = actual_length;
+		urb->actual_length = min(actual_length,
+					 urb->transfer_buffer_length);
 
 		atomic_dec(&urb->use_count);
 		usb_hcd_giveback_urb(urb->hcpriv, urb, urb->status);
