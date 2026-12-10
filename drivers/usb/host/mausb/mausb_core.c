@@ -23,6 +23,10 @@ static int mausb_client_connect(const char *value,
 	unsigned long flags;
 
 	spin_lock_irqsave(&mss.lock, flags);
+	if (mss.deinit_in_progress) {
+		spin_unlock_irqrestore(&mss.lock, flags);
+		return -ESHUTDOWN;
+	}
 	if (mss.client_connected) {
 		dev_err(mausb_host_dev.this_device, "MA-USB client is already connected");
 		spin_unlock_irqrestore(&mss.lock, flags);
@@ -32,10 +36,10 @@ static int mausb_client_connect(const char *value,
 	mss.client_connected = true;
 	mss.missed_heartbeats = 0;
 	reinit_completion(&mss.client_stopped);
-	spin_unlock_irqrestore(&mss.lock, flags);
-	/* Start hearbeat timer */
+	/* Start heartbeat timer */
 	mod_timer(&mss.heartbeat_timer,
 		  jiffies + msecs_to_jiffies(MAUSB_HEARTBEAT_TIMEOUT_MS));
+	spin_unlock_irqrestore(&mss.lock, flags);
 
 	return 0;
 }
@@ -48,9 +52,13 @@ static int mausb_client_disconnect(const char *value,
 
 	spin_lock_irqsave(&mss.lock, flags);
 	if (!mss.client_connected) {
-		dev_err(mausb_host_dev.this_device, "MA-USB client is not connected");
+		bool deinit = mss.deinit_in_progress;
+
 		spin_unlock_irqrestore(&mss.lock, flags);
-		return -ENODEV;
+		if (!deinit)
+			dev_err(mausb_host_dev.this_device,
+				"MA-USB client is not connected");
+		return deinit ? -ESHUTDOWN : -ENODEV;
 	}
 	spin_unlock_irqrestore(&mss.lock, flags);
 
@@ -59,6 +67,10 @@ static int mausb_client_disconnect(const char *value,
 
 	/* Clear heartbeat client information */
 	spin_lock_irqsave(&mss.lock, flags);
+	if (!mss.client_connected) {
+		spin_unlock_irqrestore(&mss.lock, flags);
+		return 0;
+	}
 	mss.client_connected = false;
 	mss.missed_heartbeats = 0;
 	list_for_each_entry(dev, &mss.madev_list, list_entry) {
@@ -76,9 +88,17 @@ static int mausb_device_connect(const char *value,
 				const struct kernel_param *kp)
 {
 	int status = 0;
+	unsigned long flags;
 
 	if (!value)
 		return -EINVAL;
+
+	spin_lock_irqsave(&mss.lock, flags);
+	if (mss.deinit_in_progress) {
+		spin_unlock_irqrestore(&mss.lock, flags);
+		return -ESHUTDOWN;
+	}
+	spin_unlock_irqrestore(&mss.lock, flags);
 
 	if (strlen(value) <= INET6_ADDRSTRLEN) {
 		strcpy(device_address.ip.address, value);
@@ -110,6 +130,10 @@ static int mausb_device_disconnect(const char *value,
 		return -EINVAL;
 
 	spin_lock_irqsave(&mss.lock, flags);
+	if (mss.deinit_in_progress) {
+		spin_unlock_irqrestore(&mss.lock, flags);
+		return -ESHUTDOWN;
+	}
 
 	dev = mausb_get_dev_from_addr_unsafe(dev_address);
 	if (dev)
@@ -158,27 +182,33 @@ module_param_cb(disconnect, &mausb_device_disconnect_ops,
 
 static int mausb_host_init(void)
 {
-	int status = mausb_host_dev_register();
+	int status = mausb_initialize_mss();
 
 	if (status < 0)
 		return status;
 
 	status = mausb_host_driver_init();
 	if (status < 0)
-		goto cleanup_dev;
+		goto cleanup_mss;
 
 	status = mausb_register_power_state_listener();
 	if (status < 0)
-		goto cleanup;
+		goto cleanup_driver;
 
-	mausb_initialize_mss();
+	status = mausb_host_dev_register();
+	if (status < 0)
+		goto cleanup_pm;
 
 	return 0;
 
-cleanup:
+cleanup_pm:
+	mausb_unregister_power_state_listener();
+cleanup_driver:
+	mausb_deinitialize_mss();
 	mausb_host_driver_deinit();
-cleanup_dev:
-	mausb_host_dev_deregister();
+	return status;
+cleanup_mss:
+	mausb_deinitialize_mss();
 	return status;
 }
 
