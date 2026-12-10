@@ -43,12 +43,11 @@ int mausb_send_in_data_msg(struct mausb_device *dev, struct mausb_event *event,
 }
 
 void mausb_receive_in_data(struct mausb_event *event,
-			   struct mausb_urb_ctx *urb_ctx)
+			   struct mausb_urb_ctx *urb_ctx,
+			   struct ma_usb_hdr_common *common_hdr)
 {
 	struct urb *urb = urb_ctx->urb;
-	struct mausb_data_iter *iterator     = &urb_ctx->iterator;
-	struct ma_usb_hdr_common *common_hdr =
-			(struct ma_usb_hdr_common *)event->data.recv_buf;
+	struct mausb_data_iter *iterator = &urb_ctx->iterator;
 	void *buffer;
 	u32 payload_size;
 	u32 data_written = 0;
@@ -426,10 +425,9 @@ static void __mausb_process_in_isoch_std_resp(struct mausb_event *event,
 
 void mausb_receive_isoch_in_data(struct mausb_device *dev,
 				 struct mausb_event *event,
-				 struct mausb_urb_ctx *urb_ctx)
+				 struct mausb_urb_ctx *urb_ctx,
+				 struct ma_usb_hdr_common *common_hdr)
 {
-	struct ma_usb_hdr_common *common_hdr =
-			(struct ma_usb_hdr_common *)event->data.recv_buf;
 	struct ma_usb_hdr_transfer *transfer_hdr;
 
 	if (!common_hdr ||
