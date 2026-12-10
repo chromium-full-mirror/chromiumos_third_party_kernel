@@ -37,7 +37,7 @@ enum mausb_device_speed {
 
 struct mausb_hcd {
 	spinlock_t	lock;	/* Protect HCD during URB processing */
-	u8		connected_ports;
+	u16		connected_ports;
 
 	struct rb_root	mausb_urbs;
 	struct hub_ctx	*hcd_ss_ctx;
@@ -60,9 +60,10 @@ struct hub_ctx {
 int mausb_host_driver_init(void);
 void mausb_host_driver_deinit(void);
 
-void mausb_port_has_changed(const enum mausb_device_type device_type,
-			    const enum mausb_device_speed device_speed,
-			    void *ma_dev);
+struct usb_hcd *mausb_port_has_changed_locked(
+		const enum mausb_device_type device_type,
+		const enum mausb_device_speed device_speed,
+		void *ma_dev);
 void mausb_hcd_disconnect(const u8 port_number,
 			  const enum mausb_device_type device_type,
 			  const enum mausb_device_speed device_speed);
