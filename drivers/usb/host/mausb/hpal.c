@@ -863,7 +863,7 @@ void mausb_release_ma_dev_async(struct kref *kref)
 
 	dev_info(mausb_host_dev.this_device, "Scheduling work for MAUSB device to be deleted");
 
-	schedule_work(&dev->madev_delete_work);
+	queue_work(mss.delete_workq, &dev->madev_delete_work);
 }
 
 int mausb_initiate_dev_connection(struct mausb_device_address dev_addr,
@@ -1233,8 +1233,12 @@ complete_urb:
 	usb_hcd_giveback_urb(urb->hcpriv, urb, urb->status);
 }
 
-void mausb_initialize_mss(void)
+int mausb_initialize_mss(void)
 {
+	mss.delete_workq = alloc_workqueue("mausb_delete_wq", 0, 0);
+	if (!mss.delete_workq)
+		return -ENOMEM;
+
 	spin_lock_init(&mss.lock);
 	INIT_LIST_HEAD(&mss.madev_list);
 	INIT_LIST_HEAD(&mss.available_ring_buffers);
@@ -1251,6 +1255,8 @@ void mausb_initialize_mss(void)
 	atomic_set(&mss.num_of_transitions_to_sleep, 0);
 
 	timer_setup(&mss.heartbeat_timer, mausb_heartbeat_timer_func, 0);
+
+	return 0;
 }
 
 void mausb_deinitialize_mss(void)
@@ -1259,10 +1265,12 @@ void mausb_deinitialize_mss(void)
 	unsigned long flags;
 	unsigned long timeout =
 			msecs_to_jiffies(MAUSB_CLIENT_STOPPED_TIMEOUT_MS);
+	bool client_connected;
 
 	spin_lock_irqsave(&mss.lock, flags);
 
 	mss.deinit_in_progress = true;
+	client_connected = mss.client_connected;
 
 	list_for_each_entry(dev, &mss.madev_list, list_entry) {
 		dev_dbg(mausb_host_dev.this_device, "Enqueue mausb_hcd_disconnect_work madev_addr=%x",
@@ -1276,10 +1284,21 @@ void mausb_deinitialize_mss(void)
 	dev_dbg(mausb_host_dev.this_device, "Waiting for completion on disconnect_event ended");
 	mausb_stop_ring_events();
 
-	timeout = wait_for_completion_timeout(&mss.client_stopped, timeout);
-	if (timeout > 0)
-		dev_dbg(mausb_host_dev.this_device, "Remaining time after waiting for stopping client %ld",
-			timeout);
+	if (client_connected) {
+		timeout = wait_for_completion_timeout(&mss.client_stopped,
+						      timeout);
+		if (timeout > 0)
+			dev_dbg(mausb_host_dev.this_device, "Remaining time after waiting for stopping client %ld",
+				timeout);
+	}
+
+	spin_lock_irqsave(&mss.lock, flags);
+	mss.client_connected = false;
+	spin_unlock_irqrestore(&mss.lock, flags);
+
+	timer_shutdown_sync(&mss.heartbeat_timer);
+	destroy_workqueue(mss.delete_workq);
+	mss.delete_workq = NULL;
 }
 
 int mausb_register_power_state_listener(void)
