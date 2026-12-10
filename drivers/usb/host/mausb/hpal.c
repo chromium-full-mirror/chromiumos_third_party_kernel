@@ -964,8 +964,8 @@ int mausb_data_req_enqueue_event(struct mausb_device *dev, u16 ep_handle,
 
 	mausb_init_data_iterator(&urb_ctx->iterator, request->transfer_buffer,
 				 request->transfer_buffer_length, request->sg,
-				 (unsigned int)request->num_sgs,
-				 usb_urb_dir_in(request));
+				 request->num_sgs > 0 ?
+					(unsigned int)request->num_sgs : 0);
 
 	memset(&mausb_event, 0, sizeof(mausb_event));
 	mausb_event.madev_addr = dev->madev_addr;
@@ -1821,43 +1821,63 @@ static int mausb_read_scatterlist_buffer(struct mausb_data_iter *iterator,
 					 struct list_head *data_chunks_list,
 					 u32 *data_chunks_num)
 {
-	u32 current_sg_read_num;
-	struct mausb_payload_chunk *data_chunk = NULL;
+	u32 rem_data;
+	u32 bytes_to_read;
+	u32 skip;
+	u32 orig_offset;
+	struct scatterlist *sg;
+	unsigned int i;
 
-	(*data_chunks_num) = 0;
+	*data_chunks_num = 0;
 
 	if (!data_chunks_list)
 		return -EINVAL;
 
 	INIT_LIST_HEAD(data_chunks_list);
+	rem_data = iterator->length - iterator->offset;
+	bytes_to_read = min(byte_num, rem_data);
+	orig_offset = iterator->offset;
+	skip = orig_offset;
 
-	while (byte_num) {
-		if (iterator->sg_iter.consumed == iterator->sg_iter.length) {
-			if (!sg_miter_next(&iterator->sg_iter))
-				break;
-			iterator->sg_iter.consumed = 0;
+	for_each_sg(iterator->sg, sg, iterator->num_sgs, i) {
+		struct mausb_payload_chunk *data_chunk;
+		u32 sg_off;
+		u32 chunk_len;
+
+		if (!bytes_to_read)
+			break;
+
+		if (skip >= sg->length) {
+			skip -= sg->length;
+			continue;
+		}
+		sg_off = skip;
+		skip = 0;
+
+		if (IS_ENABLED(CONFIG_HIGHMEM) && PageHighMem(sg_page(sg))) {
+			mausb_cleanup_chunks_list(data_chunks_list);
+			*data_chunks_num = 0;
+			iterator->offset = orig_offset;
+			return -EFAULT;
 		}
 
+		chunk_len = min(bytes_to_read, sg->length - sg_off);
 		data_chunk = kzalloc(sizeof(*data_chunk), GFP_KERNEL);
 		if (!data_chunk) {
-			sg_miter_stop(&iterator->sg_iter);
+			mausb_cleanup_chunks_list(data_chunks_list);
+			*data_chunks_num = 0;
+			iterator->offset = orig_offset;
 			return -ENOMEM;
 		}
 
-		current_sg_read_num = min((size_t)byte_num,
-					  iterator->sg_iter.length -
-					  iterator->sg_iter.consumed);
-
-		data_chunk->kvec.iov_base = (u8 *)iterator->sg_iter.addr +
-				iterator->sg_iter.consumed;
-		data_chunk->kvec.iov_len  = current_sg_read_num;
+		data_chunk->kvec.iov_base = (u8 *)sg_virt(sg) + sg_off;
+		data_chunk->kvec.iov_len = chunk_len;
 
 		++(*data_chunks_num);
 		list_add_tail(&data_chunk->list_entry, data_chunks_list);
 
-		byte_num -= current_sg_read_num;
-		iterator->sg_iter.consumed += current_sg_read_num;
-		data_chunk = NULL;
+		bytes_to_read -= chunk_len;
+		iterator->offset += chunk_len;
 	}
 
 	return 0;
@@ -1888,38 +1908,27 @@ static u32 mausb_write_virtual_buffer(struct mausb_data_iter *iterator,
 static u32 mausb_write_scatterlist_buffer(struct mausb_data_iter *iterator,
 					  void *buffer, u32 size)
 {
-	u32 current_sg_rem_space;
-	u32 count = 0;
-	u32 total_count = 0;
-	void *location = NULL;
+	u32 rem_space;
+	u32 write_count;
 
 	if (!buffer || !size)
-		return count;
+		return 0;
 
-	while (size) {
-		if (iterator->sg_iter.consumed >= iterator->sg_iter.length) {
-			if (!sg_miter_next(&iterator->sg_iter))
-				break;
-			iterator->sg_iter.consumed = 0;
-		}
+	rem_space = iterator->length - iterator->offset;
+	write_count = min(size, rem_space);
+	if (!write_count)
+		return 0;
 
-		current_sg_rem_space = (u32)(iterator->sg_iter.length -
-			iterator->sg_iter.consumed);
+	write_count = sg_pcopy_from_buffer(iterator->sg, iterator->num_sgs,
+					   buffer, write_count,
+					   iterator->offset);
+	iterator->offset += write_count;
+	return write_count;
+}
 
-		count = min(size, current_sg_rem_space);
-		total_count += count;
-
-		location = shift_ptr(iterator->sg_iter.addr,
-				     iterator->sg_iter.consumed);
-
-		memcpy(location, buffer, count);
-
-		buffer = shift_ptr(buffer, count);
-		size -= count;
-		iterator->sg_iter.consumed += count;
-	}
-
-	return total_count;
+static inline bool mausb_iter_use_sg(const struct mausb_data_iter *iterator)
+{
+	return iterator->sg && iterator->num_sgs != 0;
 }
 
 int mausb_data_iterator_read(struct mausb_data_iter *iterator,
@@ -1927,76 +1936,57 @@ int mausb_data_iterator_read(struct mausb_data_iter *iterator,
 			     struct list_head *data_chunks_list,
 			     u32 *data_chunks_num)
 {
+	if (mausb_iter_use_sg(iterator))
+		return mausb_read_scatterlist_buffer(iterator, byte_num,
+						     data_chunks_list,
+						     data_chunks_num);
 	if (iterator->buffer)
 		return mausb_read_virtual_buffer(iterator, byte_num,
 						 data_chunks_list,
 						 data_chunks_num);
-	else
-		return mausb_read_scatterlist_buffer(iterator, byte_num,
-						     data_chunks_list,
-						     data_chunks_num);
+
+	*data_chunks_num = 0;
+	if (!data_chunks_list)
+		return -EINVAL;
+	INIT_LIST_HEAD(data_chunks_list);
+	return 0;
 }
 
 u32 mausb_data_iterator_write(struct mausb_data_iter *iterator, void *buffer,
 			      u32 length)
 {
+	if (mausb_iter_use_sg(iterator))
+		return mausb_write_scatterlist_buffer(iterator, buffer, length);
 	if (iterator->buffer)
 		return mausb_write_virtual_buffer(iterator, buffer, length);
-	else
-		return mausb_write_scatterlist_buffer(iterator, buffer, length);
-}
 
-static inline void mausb_seek_virtual_buffer(struct mausb_data_iter *iterator,
-					     u32 seek_delta)
-{
-	iterator->offset += min(seek_delta, iterator->length -
-					    iterator->offset);
-}
-
-static void mausb_seek_scatterlist_buffer(struct mausb_data_iter *iterator,
-					  u32 seek_delta)
-{
-	u32 rem_bytes_in_current_scatter;
-
-	while (seek_delta) {
-		rem_bytes_in_current_scatter = (u32)(iterator->sg_iter.length -
-						iterator->sg_iter.consumed);
-		if (rem_bytes_in_current_scatter <= seek_delta) {
-			iterator->sg_iter.consumed +=
-			    rem_bytes_in_current_scatter;
-			seek_delta -= rem_bytes_in_current_scatter;
-			if (!sg_miter_next(&iterator->sg_iter))
-				break;
-			iterator->sg_iter.consumed = 0;
-		} else {
-			iterator->sg_iter.consumed += seek_delta;
-			break;
-		}
-	}
+	return 0;
 }
 
 void mausb_data_iterator_seek(struct mausb_data_iter *iterator,
 			      u32 seek_delta)
 {
-	if (iterator->buffer)
-		mausb_seek_virtual_buffer(iterator, seek_delta);
-	else
-		mausb_seek_scatterlist_buffer(iterator, seek_delta);
+	if (mausb_iter_use_sg(iterator) || iterator->buffer)
+		iterator->offset += min(seek_delta, iterator->length -
+						    iterator->offset);
 }
 
 static void mausb_calculate_buffer_length(struct mausb_data_iter *iterator)
 {
-	/* Calculate buffer length */
-	if (iterator->buffer_len > 0) {
-		/* Transfer_buffer_length is populated */
+	if (mausb_iter_use_sg(iterator)) {
+		struct scatterlist *sg;
+		unsigned int i;
+		u32 sg_len = 0;
+
+		for_each_sg(iterator->sg, sg, iterator->num_sgs, i) {
+			if (check_add_overflow(sg_len, sg->length, &sg_len)) {
+				sg_len = U32_MAX;
+				break;
+			}
+		}
+		iterator->length = min(iterator->buffer_len, sg_len);
+	} else if (iterator->buffer) {
 		iterator->length = iterator->buffer_len;
-	} else if (iterator->sg && iterator->num_sgs != 0) {
-		/* Transfer_buffer_length is not populated */
-		sg_miter_start(&iterator->sg_iter, iterator->sg,
-			       iterator->num_sgs, iterator->flags);
-		while (sg_miter_next(&iterator->sg_iter))
-			iterator->length += (u32)iterator->sg_iter.length;
-		sg_miter_stop(&iterator->sg_iter);
 	} else {
 		iterator->length = 0;
 	}
@@ -2004,25 +1994,16 @@ static void mausb_calculate_buffer_length(struct mausb_data_iter *iterator)
 
 void mausb_init_data_iterator(struct mausb_data_iter *iterator, void *buffer,
 			      u32 buffer_len, struct scatterlist *sg,
-			      unsigned int num_sgs, bool direction)
+			      unsigned int num_sgs)
 {
-	iterator->offset = 0;
+	iterator->offset     = 0;
 	iterator->buffer     = buffer;
 	iterator->buffer_len = buffer_len;
 	iterator->length     = 0;
 	iterator->sg	     = sg;
 	iterator->num_sgs    = num_sgs;
-	iterator->sg_started = false;
 
 	mausb_calculate_buffer_length(iterator);
-
-	if (!buffer && sg && num_sgs != 0) {
-		/* Scatterlist provided */
-		iterator->flags = direction ? SG_MITER_TO_SG : SG_MITER_FROM_SG;
-		sg_miter_start(&iterator->sg_iter, sg, num_sgs,
-			       iterator->flags);
-		iterator->sg_started = true;
-	}
 }
 
 void mausb_uninit_data_iterator(struct mausb_data_iter *iterator)
@@ -2031,26 +2012,13 @@ void mausb_uninit_data_iterator(struct mausb_data_iter *iterator)
 	iterator->length     = 0;
 	iterator->buffer     = NULL;
 	iterator->buffer_len = 0;
-
-	if (iterator->sg_started)
-		sg_miter_stop(&iterator->sg_iter);
-
-	iterator->sg_started = false;
+	iterator->sg	     = NULL;
+	iterator->num_sgs    = 0;
 }
 
 void mausb_reset_data_iterator(struct mausb_data_iter *iterator)
 {
 	iterator->offset = 0;
-	if (iterator->sg_started) {
-		sg_miter_stop(&iterator->sg_iter);
-		iterator->sg_started = false;
-	}
-
-	if (!iterator->buffer && iterator->sg && iterator->num_sgs != 0) {
-		sg_miter_start(&iterator->sg_iter, iterator->sg,
-			       iterator->num_sgs, iterator->flags);
-		iterator->sg_started = true;
-	}
 }
 
 u32 mausb_data_iterator_length(struct mausb_data_iter *iterator)
