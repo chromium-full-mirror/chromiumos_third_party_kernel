@@ -695,8 +695,8 @@ teardown:
 
 	if (dev->ring_buffer) {
 		mausb_ring_buffer_cleanup(dev->ring_buffer);
-		mausb_ring_buffer_destroy(dev->ring_buffer);
-		kfree(dev->ring_buffer);
+		mausb_put_ring_buffer(dev->ring_buffer);
+		dev->ring_buffer = NULL;
 	}
 
 	put_net(dev->net_ns);
@@ -856,7 +856,7 @@ static int mausb_create_madev(struct mausb_device_address dev_addr,
 		dev->ring_buffer = container_of(mss.available_ring_buffers.next,
 						struct mausb_ring_buffer,
 						list_entry);
-		list_del(mss.available_ring_buffers.next);
+		list_del_init(&dev->ring_buffer->list_entry);
 	} else {
 		dev_alert(mausb_host_dev.this_device, "Ring buffer for mausb device is not available!");
 	}
@@ -2104,6 +2104,9 @@ int mausb_ring_buffer_init(struct mausb_ring_buffer *ring)
 	ring->tail = 0;
 	ring->current_from_user = 0;
 	ring->buffer_full = false;
+	kref_init(&ring->refcount);
+	atomic_set(&ring->vma_count, 0);
+	INIT_LIST_HEAD(&ring->list_entry);
 	spin_lock_init(&ring->lock);
 
 	return 0;
@@ -2167,13 +2170,33 @@ void mausb_ring_buffer_cleanup(struct mausb_ring_buffer *ring)
 		mausb_cleanup_ring_buffer_event(&event);
 }
 
-void mausb_ring_buffer_destroy(struct mausb_ring_buffer *ring)
+static void mausb_ring_buffer_destroy(struct mausb_ring_buffer *ring)
 {
 	unsigned int page_order =
 		mausb_get_page_order(2 * MAUSB_RING_BUFFER_SIZE,
 				     sizeof(struct mausb_event));
 	if (ring && ring->to_user_buffer)
 		free_pages((unsigned long)ring->to_user_buffer, page_order);
+}
+
+static void mausb_ring_buffer_release(struct kref *kref)
+{
+	struct mausb_ring_buffer *ring =
+		container_of(kref, struct mausb_ring_buffer, refcount);
+
+	mausb_ring_buffer_destroy(ring);
+	kfree(ring);
+}
+
+void mausb_get_ring_buffer(struct mausb_ring_buffer *ring)
+{
+	kref_get(&ring->refcount);
+}
+
+void mausb_put_ring_buffer(struct mausb_ring_buffer *ring)
+{
+	if (ring)
+		kref_put(&ring->refcount, mausb_ring_buffer_release);
 }
 
 void mausb_cleanup_ring_buffer_event(struct mausb_event *event)

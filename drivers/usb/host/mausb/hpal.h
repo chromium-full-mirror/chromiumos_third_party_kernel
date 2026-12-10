@@ -293,6 +293,8 @@ void mausb_data_iterator_seek(struct mausb_data_iter *iterator, u32 seek_delta);
 struct mausb_ring_buffer {
 	atomic_t mausb_ring_events;
 	atomic_t mausb_completed_user_events;
+	atomic_t vma_count;
+	struct kref refcount;
 
 	struct mausb_event *to_user_buffer;
 	int		head;
@@ -308,11 +310,12 @@ struct mausb_ring_buffer {
 };
 
 int mausb_ring_buffer_init(struct mausb_ring_buffer *ring);
+void mausb_get_ring_buffer(struct mausb_ring_buffer *ring);
+void mausb_put_ring_buffer(struct mausb_ring_buffer *ring);
 int mausb_ring_buffer_put(struct mausb_ring_buffer *ring,
 			  struct mausb_event *event);
 int mausb_ring_buffer_move_tail(struct mausb_ring_buffer *ring, u32 count);
 void mausb_ring_buffer_cleanup(struct mausb_ring_buffer *ring);
-void mausb_ring_buffer_destroy(struct mausb_ring_buffer *ring);
 void mausb_cleanup_ring_buffer_event(struct mausb_event *event);
 void mausb_disconect_event_unsafe(struct mausb_ring_buffer *ring,
 				  uint8_t madev_addr);
