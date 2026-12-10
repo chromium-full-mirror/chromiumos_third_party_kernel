@@ -103,16 +103,18 @@ void mausb_host_driver_deinit(void)
 	bus_unregister(&mausb_bus_type);
 }
 
-void mausb_port_has_changed(const enum mausb_device_type device_type,
-			    const enum mausb_device_speed device_speed,
-			    void *ma_dev)
+struct usb_hcd *mausb_port_has_changed_locked(
+		const enum mausb_device_type device_type,
+		const enum mausb_device_speed device_speed,
+		void *ma_dev)
 {
 	struct usb_hcd *hcd;
-	unsigned long flags;
 	struct mausb_device *dev = ma_dev;
 	u8 port_number = dev->port_number;
 
-	spin_lock_irqsave(&mhcd->lock, flags);
+	lockdep_assert_held(&mhcd->lock);
+	if (port_number >= NUMBER_OF_PORTS)
+		return NULL;
 
 	if (device_type == USB20HUB || device_speed < SUPER_SPEED) {
 		mhcd->hcd_hs_ctx->ma_devs[port_number].port_status |=
@@ -142,9 +144,8 @@ void mausb_port_has_changed(const enum mausb_device_type device_type,
 		hcd = mhcd->hcd_ss_ctx->hcd;
 		mhcd->hcd_ss_ctx->ma_devs[port_number].ma_dev = ma_dev;
 	}
-	spin_unlock_irqrestore(&mhcd->lock, flags);
 
-	usb_hcd_poll_rh_status(hcd);
+	return hcd;
 }
 
 void mausb_hcd_disconnect(const u8 port_number,
