@@ -61,6 +61,7 @@ struct mss {
 	u8		  missed_heartbeats;
 
 	struct list_head  madev_list;
+	struct workqueue_struct *delete_workq;
 	atomic_t	  num_of_transitions_to_sleep;
 	struct list_head  available_ring_buffers;
 
@@ -175,7 +176,7 @@ void mausb_complete_urb(struct mausb_event *event);
 void mausb_reset_connection_timer(struct mausb_device *dev);
 void mausb_reset_heartbeat_cnt(void);
 void mausb_release_event_resources(struct mausb_event  *event);
-void mausb_initialize_mss(void);
+int mausb_initialize_mss(void);
 void mausb_deinitialize_mss(void);
 int mausb_register_power_state_listener(void);
 void mausb_unregister_power_state_listener(void);

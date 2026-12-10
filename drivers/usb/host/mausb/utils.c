@@ -6,6 +6,7 @@
 
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
@@ -276,6 +277,7 @@ release_ring_buffer:
 }
 
 static const struct file_operations mausb_host_dev_fops = {
+	.owner	 = THIS_MODULE,
 	.open	 = mausb_host_dev_open,
 	.release = mausb_host_dev_release,
 	.read	 = mausb_host_dev_read,
