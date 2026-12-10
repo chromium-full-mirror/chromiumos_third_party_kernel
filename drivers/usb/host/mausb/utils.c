@@ -51,6 +51,9 @@ static const struct vm_operations_struct mausb_vm_ops = {
 
 static int mausb_host_dev_open(struct inode *inode, struct file *filp)
 {
+	if (!(filp->f_mode & FMODE_WRITE))
+		return -EACCES;
+
 	filp->private_data = NULL;
 
 	return 0;
@@ -217,8 +220,12 @@ static int mausb_mmap(struct file *filp, struct vm_area_struct *vma)
 	int ret;
 	struct page *page = NULL;
 	unsigned long flags;
-	struct mausb_ring_buffer *ring_buffer = kzalloc(sizeof(*ring_buffer),
-							GFP_KERNEL);
+	struct mausb_ring_buffer *ring_buffer;
+
+	if (!(filp->f_mode & FMODE_WRITE))
+		return -EACCES;
+
+	ring_buffer = kzalloc(sizeof(*ring_buffer), GFP_KERNEL);
 	if (!ring_buffer)
 		return -ENOMEM;
 
@@ -280,7 +287,7 @@ struct miscdevice mausb_host_dev = {
 	.minor	= MISC_DYNAMIC_MINOR,
 	.name	= MAUSB_KERNEL_DEV_NAME,
 	.fops	= &mausb_host_dev_fops,
-	.mode	= 0644,
+	.mode	= 0600,
 };
 
 int mausb_host_dev_register(void)
