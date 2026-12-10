@@ -346,37 +346,44 @@ static int mausb_get_first_free_port_number(u8 *port_number)
 static inline void mausb_port_has_changed_event(struct mausb_device *dev,
 						struct mausb_event *event)
 {
+	struct usb_hcd *hcd;
+	struct usb_hcd *hs_hcd = NULL;
 	int status;
 	u8 port_number;
 	unsigned long flags;
 
 	spin_lock_irqsave(&mhcd->lock, flags);
-	if (dev->disconnecting) {
+	if (dev->disconnecting || dev->dev_connected) {
 		spin_unlock_irqrestore(&mhcd->lock, flags);
 		return;
 	}
 
 	status = mausb_get_first_free_port_number(&port_number);
 	if (status < 0) {
+		dev->disconnecting = true;
 		spin_unlock_irqrestore(&mhcd->lock, flags);
 		dev_err(mausb_host_dev.this_device, "There is no free port, schedule delete ma_dev");
 		queue_work(dev->workq, &dev->socket_disconnect_work);
 		return;
 	}
 
-	spin_unlock_irqrestore(&mhcd->lock, flags);
-
-	dev->dev_type	   = event->port_changed.dev_type;
-	dev->dev_speed	   = event->port_changed.dev_speed;
-	dev->lse	   = event->port_changed.lse;
+	dev->dev_type	   = READ_ONCE(event->port_changed.dev_type);
+	dev->dev_speed	   = READ_ONCE(event->port_changed.dev_speed);
+	dev->lse	   = READ_ONCE(event->port_changed.lse);
 	dev->dev_connected = 1;
 	dev->port_number   = port_number;
 
-	mausb_port_has_changed(event->port_changed.dev_type,
-			       event->port_changed.dev_speed, dev);
+	hcd = mausb_port_has_changed_locked(dev->dev_type, dev->dev_speed, dev);
+	if ((enum mausb_device_type)dev->dev_type == USB30HUB)
+		hs_hcd = mausb_port_has_changed_locked(USB20HUB, HIGH_SPEED,
+						       dev);
 
-	if ((enum mausb_device_type)event->port_changed.dev_type == USB30HUB)
-		mausb_port_has_changed(USB20HUB, HIGH_SPEED, dev);
+	spin_unlock_irqrestore(&mhcd->lock, flags);
+
+	if (hcd)
+		usb_hcd_poll_rh_status(hcd);
+	if (hs_hcd && hs_hcd != hcd)
+		usb_hcd_poll_rh_status(hs_hcd);
 }
 
 static void mausb_complete_timeout_event(struct mausb_device *dev,
