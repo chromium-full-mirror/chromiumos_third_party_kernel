@@ -501,9 +501,10 @@ static void mausb_hpal_kernel_work(struct work_struct *work)
 
 	status = mausb_ring_buffer_move_tail(dev_mausb_ring, completed_events);
 	if (status < 0) {
-		dev_err(mausb_host_dev.this_device, "Dequeue failed, status=%d",
-			status);
-		kref_put(&dev->refcount, mausb_release_ma_dev_async);
+		dev_err_ratelimited(mausb_host_dev.this_device,
+				    "Dequeue failed, status=%d", status);
+		queue_work(dev->workq, &dev->socket_disconnect_work);
+		queue_work(dev->workq, &dev->hcd_disconnect_work);
 		return;
 	}
 
