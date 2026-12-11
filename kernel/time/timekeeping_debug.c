@@ -47,8 +47,20 @@ void tk_debug_account_sleep_time(const struct timespec64 *t)
 {
 	/* Cap bin index so we don't overflow the array */
 	int bin = min(fls(t->tv_sec), NUM_BINS-1);
+	static unsigned int short_sleeps;
 
 	sleep_time_bin[bin]++;
+	/* TODO(b/595360159): Revert after debugging. */
+	if (t->tv_sec) {
+		short_sleeps = 0;
+	} else if (++short_sleeps > 3) {
+		if (short_sleeps % 1000)
+			return;
+		pm_deferred_pr_dbg("Timekeeping suspended for 0.%03lu seconds (short_sleeps=%u)\n",
+				   t->tv_nsec / NSEC_PER_MSEC, short_sleeps);
+		return;
+	}
+
 	pm_deferred_pr_dbg("Timekeeping suspended for %lld.%03lu seconds\n",
 			   (s64)t->tv_sec, t->tv_nsec / NSEC_PER_MSEC);
 }
