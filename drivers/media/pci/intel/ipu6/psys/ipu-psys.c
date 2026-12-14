@@ -281,7 +281,7 @@ static int ipu_psys_get_userpages(struct ipu_dma_buf_attach *attach)
 {
 	struct vm_area_struct *vma;
 	unsigned long start, end;
-	int npages, array_size;
+	unsigned long npages;
 	struct page **pages;
 	struct sg_table *sgt;
 	int ret = -ENOMEM;
@@ -289,9 +289,12 @@ static int ipu_psys_get_userpages(struct ipu_dma_buf_attach *attach)
 	u32 flags;
 
 	start = attach->userptr;
-	end = PAGE_ALIGN(start + attach->len);
+	/* An empty range, or a wrap of start + len or of its page alignment, gives npages == 0. */
+	if (!attach->len || check_add_overflow(start, attach->len, &end) ||
+	    check_add_overflow(end, PAGE_SIZE - 1, &end))
+		return -EINVAL;
+	end &= PAGE_MASK;
 	npages = (end - (start & PAGE_MASK)) >> PAGE_SHIFT;
-	array_size = npages * sizeof(struct page *);
 
 	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
 	if (!sgt)
@@ -299,7 +302,7 @@ static int ipu_psys_get_userpages(struct ipu_dma_buf_attach *attach)
 
 	WARN_ON_ONCE(attach->npages);
 
-	pages = kvzalloc(array_size, GFP_KERNEL);
+	pages = kvcalloc(npages, sizeof(*pages), GFP_KERNEL | __GFP_NOWARN);
 	if (!pages)
 		goto free_sgt;
 
@@ -314,7 +317,11 @@ static int ipu_psys_get_userpages(struct ipu_dma_buf_attach *attach)
 	flags = FOLL_WRITE | FOLL_FORCE | FOLL_LONGTERM;
 	nr = pin_user_pages_fast(start & PAGE_MASK, npages,
 				 flags, pages);
-	if (nr < npages)
+	if (nr < 0) {
+		ret = nr;
+		goto error;
+	}
+	if ((unsigned long)nr < npages)
 		goto error;
 
 	attach->pages = pages;
@@ -333,7 +340,7 @@ static int ipu_psys_get_userpages(struct ipu_dma_buf_attach *attach)
 error_up_read:
 	mmap_read_unlock(current->mm);
 error:
-	if (nr)
+	if (nr > 0)
 		unpin_user_pages(pages, nr);
 	kvfree(pages);
 free_sgt:
