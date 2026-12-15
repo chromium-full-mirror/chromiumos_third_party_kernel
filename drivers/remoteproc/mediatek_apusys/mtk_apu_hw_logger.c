@@ -17,6 +17,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/syscalls.h>
+#include <linux/wait.h>
 
 #include <linux/firmware/mediatek/mtk-apu.h>
 #include <linux/remoteproc/mtk_apu.h>
@@ -42,6 +43,8 @@ static const struct reg_field mtk_apu_log_w_reg_field = {
 	.lsb = 0,
 	.msb = 31,
 };
+
+static DECLARE_WAIT_QUEUE_HEAD(apusys_hwlog_wait);
 
 static void hw_logger_buf_invalidate(struct mtk_apu_hw_logger *hw_logger_data)
 {
@@ -569,7 +572,7 @@ static irqreturn_t apu_logtop_irq_handler(int irq, void *dev_id)
 		hw_logger_data->burst_intr_cnt = 0;
 	}
 
-	wake_up_all(&hw_logger_data->wq_data.apusys_hwlog_wait);
+	wake_up_all(&apusys_hwlog_wait);
 	dev_dbg(dev, "irq_time = %lld ns\n", ktime_get_ns() - irq_start_time);
 
 	return IRQ_HANDLED;
@@ -880,7 +883,7 @@ static unsigned int mtk_apu_hw_logger_seq_poll(struct file *file, poll_table *wa
 	/* flush the last hw buffer */
 	hw_logger_copy_buf(hw_logger_data);
 
-	poll_wait(file, &hw_logger_data->wq_data.apusys_hwlog_wait, wait);
+	poll_wait(file, &apusys_hwlog_wait, wait);
 
 	if (hw_logger_data->g_log.mobile_lock_mode.r_ptr != hw_logger_data->buf_track.__loc_log_w_ofs)
 		ret = POLLIN | POLLRDNORM;
@@ -968,6 +971,7 @@ DEFINE_SHOW_ATTRIBUTE(mtk_apu_hwlogger_clear);
 static void hw_logger_remove_debugfs(struct mtk_apu_hw_logger *hw_logger_data)
 {
 	debugfs_remove_recursive(hw_logger_data->log_root);
+	wake_up_all(&apusys_hwlog_wait);
 }
 
 static int hw_logger_create_debugfs(struct mtk_apu_hw_logger *hw_logger_data)
@@ -1051,8 +1055,6 @@ static int hw_logger_probe(struct platform_device *pdev)
 	mutex_init(&hw_logger_data->mutex);
 	spin_lock_init(&hw_logger_data->spinlock);
 	spin_lock_init(&hw_logger_data->smc_spinlock);
-
-	init_waitqueue_head(&hw_logger_data->wq_data.apusys_hwlog_wait);
 
 	hw_logger_data->apu_logtop = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR((void const *)hw_logger_data->apu_logtop)) {
@@ -1164,6 +1166,7 @@ static struct platform_driver hw_logger_driver = {
 	.shutdown = hw_logger_shutdown,
 	.driver = {
 		.name = HWLOG_DEV_NAME,
+		.suppress_bind_attrs = true,
 		.of_match_table = of_match_ptr(apusys_hw_logger_of_match),
 	}
 };

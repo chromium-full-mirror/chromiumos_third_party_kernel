@@ -60,16 +60,6 @@ struct hw_log_buffer {
 	dma_addr_t hw_log_buf_dma_addr;
 };
 
-struct hw_log_wq {
-	struct workqueue_struct *apusys_hwlog_wq;
-	struct work_struct apusys_hwlog_task;
-	struct delayed_work apusys_mtklog_task;
-	wait_queue_head_t apusys_hwlog_wait;
-	unsigned int w_ofs;
-	unsigned int r_ofs;
-	unsigned int t_size;
-};
-
 struct hw_log_seq_data {
 	unsigned int w_ptr;
 	unsigned int r_ptr;
@@ -90,7 +80,6 @@ struct mtk_apu_hw_logger {
 	atomic_t apu_toplog_deep_idle;
 	struct buf_tracking buf_track;
 	struct global_log_data g_log;
-	struct hw_log_wq wq_data;
 	struct hw_log_buffer hw_log_buf;
 	char *local_log_buf;
 	struct mtk_apu *apu;
