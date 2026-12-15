@@ -149,7 +149,6 @@ static struct mdw_rv_cmd *mdw_rv_cmd_create(struct mdw_fpriv *mpriv,
 	if (c->internal_cmd) {
 		mdw_cmd_debug("reuse internal cmd\n");
 		rc = (struct mdw_rv_cmd *)c->internal_cmd;
-		rmc = (struct mdw_rv_msg_cmd *)rc->cb->vaddr;
 		goto reuse;
 	}
 
@@ -211,6 +210,9 @@ static struct mdw_rv_cmd *mdw_rv_cmd_create(struct mdw_fpriv *mpriv,
 		goto free_rc;
 	}
 
+	rc->adj_matrix_ofs = adj_matrix_ofs;
+	rc->exec_infos_ofs = exec_infos_ofs;
+
 	/* assign cmd info */
 	rmc = (struct mdw_rv_msg_cmd *)rc->cb->vaddr;
 	rmc->session_id = (uint64_t)c->mpriv;
@@ -235,7 +237,7 @@ static struct mdw_rv_cmd *mdw_rv_cmd_create(struct mdw_fpriv *mpriv,
 	mdw_rv_cmd_print(rmc);
 
 	/* copy links */
-	rl = (void *)rmc + rmc->link_offset;
+	rl = rc->cb->vaddr + link_ofs;
 	for (i = 0; i < c->num_links; i++) {
 		rl[i].producer_idx = c->links[i].producer_idx;
 		rl[i].consumer_idx = c->links[i].consumer_idx;
@@ -246,8 +248,8 @@ static struct mdw_rv_cmd *mdw_rv_cmd_create(struct mdw_fpriv *mpriv,
 	}
 
 	/* assign subcmds info */
-	rmsc = (void *)rmc + rmc->subcmds_offset;
-	rmcb = (void *)rmc + rmc->cmdbuf_infos_offset;
+	rmsc = rc->cb->vaddr + subcmds_ofs;
+	rmcb = rc->cb->vaddr + cmdbuf_infos_ofs;
 	for (i = 0; i < c->num_subcmds; i++) {
 		rmsc[i].type = c->subcmds[i].type;
 		rmsc[i].suggest_time = c->subcmds[i].suggest_time;
@@ -266,17 +268,17 @@ static struct mdw_rv_cmd *mdw_rv_cmd_create(struct mdw_fpriv *mpriv,
 		rmsc[i].affinity = c->subcmds[i].affinity;
 		rmsc[i].num_cmdbufs = c->subcmds[i].num_cmdbufs;
 		rmsc[i].cmdbuf_start_idx = acc_cb;
-		mdw_rv_sc_print(&rmsc[i], rmc->cmd_id, i);
+		mdw_rv_sc_print(&rmsc[i], c->kid, i);
 
-		for (j = 0; j < rmsc[i].num_cmdbufs; j++) {
+		for (j = 0; j < c->subcmds[i].num_cmdbufs; j++) {
 			rmcb[acc_cb + j].size =
 				c->ksubcmds[i].cmdbufs[j].size;
 			rmcb[acc_cb + j].device_va =
 				c->ksubcmds[i].daddrs[j];
 			mdw_cmd_debug("sc(%u) #%u-cmdbufs 0x%llx/%u\n",
 				i, j,
-				rmcb[acc_cb + j].device_va,
-				rmcb[acc_cb + j].size);
+				c->ksubcmds[i].daddrs[j],
+				c->ksubcmds[i].cmdbufs[j].size);
 		}
 		acc_cb += c->subcmds[i].num_cmdbufs;
 	}
@@ -290,8 +292,8 @@ reuse:
 	rc->start_ts_ns = c->start_ts;
 
 	/* copy adj matrix */
-	memcpy((void *)rmc + rmc->adj_matrix_offset, c->adj_matrix,
-		c->num_subcmds * c->num_subcmds * sizeof(uint8_t));
+	memcpy(rc->cb->vaddr + rc->adj_matrix_ofs, c->adj_matrix,
+	       c->num_subcmds * c->num_subcmds * sizeof(uint8_t));
 
 	/* clear exec ret */
 	c->einfos->c.ret = 0;
@@ -313,7 +315,6 @@ out:
 static void mdw_rv_cmd_done(struct mdw_rv_cmd *rc, int ret)
 {
 	struct mdw_cmd *c = rc->c;
-	struct mdw_rv_msg_cmd *rmc = NULL;
 
 	/* invalidate */
 	if (mdw_mem_invalidate(c->mpriv, rc->cb))
@@ -321,19 +322,16 @@ static void mdw_rv_cmd_done(struct mdw_rv_cmd *rc, int ret)
 				__func__, (uint64_t)c->mpriv, c->uid, c->kid, c->rvid, rc->cb->size);
 
 	/* copy exec infos */
-	rmc = (struct mdw_rv_msg_cmd *)rc->cb->vaddr;
-	if (rmc->exec_infos_offset + c->exec_infos->size == rc->cb->size ||
-		rmc->link_offset + c->num_links * sizeof(struct mdw_rv_sc_link)
-		== rc->cb->size) {
-		memcpy(c->exec_infos->vaddr,
-			rc->cb->vaddr + rmc->exec_infos_offset,
-			c->exec_infos->size);
+	if (rc->exec_infos_ofs > rc->cb->size ||
+	    c->exec_infos->size > rc->cb->size - rc->exec_infos_ofs) {
+		pr_info("[warn] %s: c(0x%llx/0x%llx/0x%llx) execinfos(%u/%u) exceeds cb size(%u)\n",
+			__func__, c->uid, c->kid, c->rvid,
+			rc->exec_infos_ofs, c->exec_infos->size,
+			rc->cb->size);
 	} else {
-		pr_info("[warn] %s: c(0x%llx/0x%llx/0x%llx) execinfos(%u/%u) links(%u/%u) not matched\n",
-				__func__, c->uid, c->kid, c->rvid,
-				rmc->exec_infos_offset + c->exec_infos->size,
-				rmc->link_offset, c->num_links,
-				rc->cb->size);
+		memcpy(c->exec_infos->vaddr,
+		       rc->cb->vaddr + rc->exec_infos_ofs,
+		       c->exec_infos->size);
 	}
 
 	/* complete cmd */
