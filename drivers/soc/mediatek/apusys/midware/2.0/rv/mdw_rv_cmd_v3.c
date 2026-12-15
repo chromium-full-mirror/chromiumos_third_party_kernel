@@ -198,6 +198,8 @@ static struct mdw_rv_cmd *mdw_rv_cmd_create(struct mdw_fpriv *mpriv,
 			cb_size, c->num_cmdbufs, sizeof(struct mdw_rv_msg_cb));
 		goto free_rc;
 	}
+	exec_infos_ofs = cb_size;
+	cb_size += c->exec_infos->size;
 	if (cb_size < c->exec_infos->size) {
 		mdw_drv_err("cb_size overflow(%llu) exec_infos size(%llu)\n",
 			cb_size, c->exec_infos->size);
