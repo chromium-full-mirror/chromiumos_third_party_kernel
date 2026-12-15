@@ -214,12 +214,10 @@ void ipu_isys_buffer_list_queue(struct ipu_isys_buffer_list *bl,
  */
 static void flush_firmware_streamon_fail(struct ipu_isys_pipeline *ip)
 {
-	struct ipu_isys_video *pipe_av =
-	    container_of(ip, struct ipu_isys_video, ip);
 	struct ipu_isys_queue *aq;
 	unsigned long flags;
 
-	lockdep_assert_held(&pipe_av->mutex);
+	lockdep_assert_held(&ip->mutex);
 
 	list_for_each_entry(aq, &ip->queues, node) {
 		struct ipu_isys_video *av = ipu_isys_queue_to_video(aq);
@@ -515,8 +513,7 @@ static void buf_queue(struct vb2_buffer *vb)
 		return;
 	}
 
-	mutex_unlock(&av->mutex);
-	mutex_lock(&pipe_av->mutex);
+	mutex_lock(&ip->mutex);
 
 	if (ip->nr_streaming != ip->nr_queues) {
 		dev_dbg(&av->isys->adev->dev,
@@ -581,8 +578,7 @@ static void buf_queue(struct vb2_buffer *vb)
 		dev_dbg(&av->isys->adev->dev, "queued buffer\n");
 
 out:
-	mutex_unlock(&pipe_av->mutex);
-	mutex_lock(&av->mutex);
+	mutex_unlock(&ip->mutex);
 }
 
 int ipu_isys_link_fmt_validate(struct ipu_isys_queue *aq)
@@ -702,7 +698,6 @@ static int start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct ipu_isys_queue *aq = vb2_queue_to_ipu_isys_queue(q);
 	struct ipu_isys_video *av = ipu_isys_queue_to_video(aq);
-	struct ipu_isys_video *pipe_av;
 	struct ipu_isys_pipeline *ip;
 	struct ipu_isys_buffer_list __bl, *bl = NULL;
 	bool first;
@@ -734,10 +729,8 @@ static int start_streaming(struct vb2_queue *q, unsigned int count)
 	}
 
 	ip = to_ipu_isys_pipeline(media_entity_pipeline(&av->vdev.entity));
-	pipe_av = container_of(ip, struct ipu_isys_video, ip);
-	mutex_unlock(&av->mutex);
 
-	mutex_lock(&pipe_av->mutex);
+	mutex_lock(&ip->mutex);
 	ip->nr_streaming++;
 	dev_dbg(&av->isys->adev->dev, "queue %u of %u\n", ip->nr_streaming,
 		ip->nr_queues);
@@ -762,16 +755,14 @@ static int start_streaming(struct vb2_queue *q, unsigned int count)
 		goto out_stream_start;
 
 out:
-	mutex_unlock(&pipe_av->mutex);
-	mutex_lock(&av->mutex);
+	mutex_unlock(&ip->mutex);
 
 	return 0;
 
 out_stream_start:
 	list_del(&aq->node);
 	ip->nr_streaming--;
-	mutex_unlock(&pipe_av->mutex);
-	mutex_lock(&av->mutex);
+	mutex_unlock(&ip->mutex);
 
 out_unprepare_streaming:
 	mutex_lock(&av->isys->stream_mutex);
@@ -791,14 +782,8 @@ static void stop_streaming(struct vb2_queue *q)
 	struct ipu_isys_video *av = ipu_isys_queue_to_video(aq);
 	struct media_pipeline *mp = media_entity_pipeline(&av->vdev.entity);
 	struct ipu_isys_pipeline *ip = to_ipu_isys_pipeline(mp);
-	struct ipu_isys_video *pipe_av =
-	    container_of(ip, struct ipu_isys_video, ip);
 
-	if (pipe_av != av) {
-		mutex_unlock(&av->mutex);
-		mutex_lock(&pipe_av->mutex);
-	}
-
+	mutex_lock(&ip->mutex);
 	mutex_lock(&av->isys->stream_mutex);
 	if (ip->nr_streaming == ip->nr_queues && ip->streaming)
 		ipu_isys_video_set_streaming(av, 0, NULL);
@@ -809,11 +794,7 @@ static void stop_streaming(struct vb2_queue *q)
 	ip->nr_streaming--;
 	list_del(&aq->node);
 	ip->streaming = 0;
-
-	if (pipe_av != av) {
-		mutex_unlock(&pipe_av->mutex);
-		mutex_lock(&av->mutex);
-	}
+	mutex_unlock(&ip->mutex);
 
 	return_buffers(aq, VB2_BUF_STATE_ERROR);
 }

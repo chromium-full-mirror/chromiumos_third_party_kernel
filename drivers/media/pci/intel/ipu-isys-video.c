@@ -1695,6 +1695,7 @@ int ipu_isys_video_init(struct ipu_isys_video *av,
 	int rval, video_dev_nr;
 
 	mutex_init(&av->mutex);
+	mutex_init(&av->ip.mutex);
 	init_completion(&av->ip.stream_open_completion);
 	init_completion(&av->ip.stream_close_completion);
 	init_completion(&av->ip.stream_start_completion);
@@ -1782,6 +1783,7 @@ out_ipu_isys_queue_cleanup:
 
 out_mutex_destroy:
 	kfree(av->watermark);
+	mutex_destroy(&av->ip.mutex);
 	mutex_destroy(&av->mutex);
 
 	return rval;
@@ -1795,6 +1797,7 @@ void ipu_isys_video_cleanup(struct ipu_isys_video *av)
 	kfree(av->watermark);
 	video_unregister_device(&av->vdev);
 	media_entity_cleanup(&av->vdev.entity);
+	mutex_destroy(&av->ip.mutex);
 	mutex_destroy(&av->mutex);
 	ipu_isys_queue_cleanup(&av->aq);
 	av->initialized = false;

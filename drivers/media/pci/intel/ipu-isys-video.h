@@ -60,6 +60,12 @@ struct ipu_isys_pipeline {
 	 * ipu_isys.stream_mutex
 	 */
 	int nr_queues;
+	/*
+	 * Serialises queueing, start and stop of the video nodes sharing this
+	 * pipeline. Always taken with the node's own mutex held, which is never
+	 * released around it.
+	 */
+	struct mutex mutex;
 	int nr_streaming;	/* Number of capture queues streaming */
 	int streaming;	/* Has streaming been really started? */
 	struct list_head queues;
