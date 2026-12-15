@@ -5,6 +5,7 @@
 
 #include <asm/div64.h>
 #include <asm/io.h>
+#include <linux/align.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -309,26 +310,12 @@ static int __apu_logtop_copy_buf(unsigned int w_ofs, unsigned int r_ofs, unsigne
 	if (w_ofs == r_ofs)
 		goto out;
 
-	/* check copy size */
-	if (w_ofs > r_ofs)
-		r_size = w_ofs - r_ofs;
-	else
-		r_size = t_size - r_ofs + w_ofs;
-
-	/* sanity check */
-	if (r_size >= t_size)
-		r_size = t_size;
-
-	ret = r_size;
-
-	spin_lock_irqsave(&hw_logger_data->spinlock, flags);
-	log_w_ofs = hw_logger_data->buf_track.__loc_log_w_ofs;
-	log_ov_flg = hw_logger_data->buf_track.__loc_log_ov_flg;
-	spin_unlock_irqrestore(&hw_logger_data->spinlock, flags);
-
-	if (w_ofs + HWLOG_LINE_MAX_LENS > t_size ||
-	    r_ofs + HWLOG_LINE_MAX_LENS > t_size ||
-	    t_size == 0 || t_size > HWLOG_LOG_SIZE) {
+	if (t_size < HWLOG_LINE_MAX_LENS || t_size > HWLOG_LOG_SIZE ||
+	    !IS_ALIGNED(t_size, HWLOG_LINE_MAX_LENS) ||
+	    w_ofs > t_size - HWLOG_LINE_MAX_LENS ||
+	    r_ofs > t_size - HWLOG_LINE_MAX_LENS ||
+	    !IS_ALIGNED(w_ofs, HWLOG_LINE_MAX_LENS) ||
+	    !IS_ALIGNED(r_ofs, HWLOG_LINE_MAX_LENS)) {
 		/* only print the first error */
 		if (!err_log)
 			dev_warn(hw_logger_data->dev, "w_ofs = 0x%x, r_ofs = 0x%x, t_size = 0x%x\n",
@@ -337,7 +324,13 @@ static int __apu_logtop_copy_buf(unsigned int w_ofs, unsigned int r_ofs, unsigne
 		return 0;
 	}
 
-	if (log_w_ofs + HWLOG_LINE_MAX_LENS > LOCAL_LOG_SIZE) {
+	spin_lock_irqsave(&hw_logger_data->spinlock, flags);
+	log_w_ofs = hw_logger_data->buf_track.__loc_log_w_ofs;
+	log_ov_flg = hw_logger_data->buf_track.__loc_log_ov_flg;
+	spin_unlock_irqrestore(&hw_logger_data->spinlock, flags);
+
+	if (log_w_ofs > LOCAL_LOG_SIZE - HWLOG_LINE_MAX_LENS ||
+	    !IS_ALIGNED(log_w_ofs, HWLOG_LINE_MAX_LENS)) {
 		/* only print the first error */
 		if (!err_log)
 			dev_warn(hw_logger_data->dev, "log_w_ofs = 0x%x\n", log_w_ofs);
@@ -351,6 +344,14 @@ static int __apu_logtop_copy_buf(unsigned int w_ofs, unsigned int r_ofs, unsigne
 			 w_ofs, r_ofs, t_size);
 		err_log = false;
 	}
+
+	/* check copy size */
+	if (w_ofs > r_ofs)
+		r_size = w_ofs - r_ofs;
+	else
+		r_size = t_size - r_ofs + w_ofs;
+
+	ret = r_size;
 
 	/* invalidate hw logger buf */
 	hw_logger_buf_invalidate(hw_logger_data);
