@@ -9,9 +9,11 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/syscalls.h>
+#include <linux/wait.h>
 
 #include <linux/remoteproc/mtk_apu.h>
 #include <linux/remoteproc/mtk_apu_config.h>
@@ -74,7 +76,6 @@ struct hw_log_level_data {
 struct hw_log_wq {
 	struct workqueue_struct *apusys_hwlog_wq;
 	struct work_struct apusys_hwlog_task;
-	wait_queue_head_t apusys_hwlog_wait;
 	unsigned int w_ofs;
 	unsigned int r_ofs;
 	unsigned int t_size;
@@ -111,6 +112,8 @@ struct mtk_apu_hw_logger {
 	struct mutex mutex;		/* for buffer copying */
 	struct spinlock spinlock;	/* for accessing hw_logger members*/
 };
+
+static DECLARE_WAIT_QUEUE_HEAD(apusys_hwlog_wait);
 
 static void hw_logger_buf_invalidate(struct mtk_apu_hw_logger *hw_logger_data)
 {
@@ -877,7 +880,7 @@ static unsigned int seq_poll(struct file *file, poll_table *wait)
 	/* force flush last hw buffer */
 	hw_logger_copy_buf(hw_logger_data);
 
-	poll_wait(file, &hw_logger_data->wq_data.apusys_hwlog_wait, wait);
+	poll_wait(file, &apusys_hwlog_wait, wait);
 
 	if (hw_logger_data->g_log.mobile_lock_mode.r_ptr != hw_logger_data->buf_track.__loc_log_w_ofs)
 		ret = POLLIN | POLLRDNORM;
@@ -961,8 +964,10 @@ DEFINE_SHOW_ATTRIBUTE(mtk_apu_hwlogger_clear);
 
 static void hw_logger_remove_debugfs(struct mtk_apu_hw_logger *hw_logger_data)
 {
-	if (hw_logger_data->log_root)
+	if (hw_logger_data->log_root) {
 		debugfs_remove_recursive(hw_logger_data->log_root);
+		wake_up_all(&apusys_hwlog_wait);
+	}
 }
 
 static int hw_logger_create_debugfs(struct mtk_apu_hw_logger *hw_logger_data)
@@ -1048,8 +1053,6 @@ static int hw_logger_probe(struct platform_device *pdev)
 	mutex_init(&hw_logger_data->mutex);
 	spin_lock_init(&hw_logger_data->spinlock);
 
-	init_waitqueue_head(&hw_logger_data->wq_data.apusys_hwlog_wait);
-
 	hw_logger_data->apu_logtop = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR((void const *)hw_logger_data->apu_logtop)) {
 		dev_err(dev, "apu_logtop remap base fail\n");
@@ -1117,10 +1120,15 @@ static struct platform_driver hw_logger_driver = {
 	.remove = hw_logger_remove,
 	.driver = {
 		.name = HWLOG_DEV_NAME,
+		.suppress_bind_attrs = true,
 		.of_match_table = of_match_ptr(apusys_hw_logger_of_match),
 	}
 };
 
-module_platform_driver(hw_logger_driver);
+static int __init hw_logger_init(void)
+{
+	return platform_driver_register(&hw_logger_driver);
+}
+module_init(hw_logger_init);
 MODULE_DESCRIPTION("MediaTek APU Hardware Logger Driver");
 MODULE_LICENSE("GPL v2");
