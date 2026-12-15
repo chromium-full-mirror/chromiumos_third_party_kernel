@@ -8660,7 +8660,7 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
 				max_fits = fits;
 			}
 
-			if (!latency_sensitive)
+			if (!latency_sensitive || fits < 0)
 				continue;
 
 			if (idle_cpu(cpu)) {
