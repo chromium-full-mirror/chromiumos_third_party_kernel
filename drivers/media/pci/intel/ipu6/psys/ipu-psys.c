@@ -675,13 +675,10 @@ static int ipu_psys_release(struct inode *inode, struct file *file)
 	}
 	mutex_unlock(&fh->mutex);
 
+	/* Serialize kppg teardown and shared psys state with scheduler and IRQ threads. */
 	mutex_lock(&psys->mutex);
 	list_del(&fh->list);
-
-	mutex_unlock(&psys->mutex);
 	ipu_psys_fh_deinit(fh);
-
-	mutex_lock(&psys->mutex);
 	if (list_empty(&psys->fhs))
 		psys->power_gating = 0;
 	mutex_unlock(&psys->mutex);
