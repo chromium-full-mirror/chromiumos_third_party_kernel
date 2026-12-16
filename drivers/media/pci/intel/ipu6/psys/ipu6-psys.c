@@ -787,7 +787,6 @@ static int ipu_psys_kcmd_send_to_ppg_start(struct ipu_psys_kcmd *kcmd)
 		dev_err(dev, "no available queue\n");
 		kfree(kppg->manifest);
 		kfree(kppg);
-		mutex_unlock(&psys->mutex);
 		return -ENOMEM;
 	}
 	/* kppg->queue_id is the cached copy; pg is shared DMA memory. */
