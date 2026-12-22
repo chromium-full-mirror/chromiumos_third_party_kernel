@@ -357,9 +357,12 @@ void kbase_pm_domain_term(struct kbase_device *kbdev)
 {
 	int i;
 
-	for (i = 0; i < kbdev->num_pm_domains; i++)
-		if (kbdev->pm_domain_devs[i])
+	for (i = 0; i < kbdev->num_pm_domains; i++) {
+		if (kbdev->pm_domain_devs[i]) {
 			dev_pm_domain_detach(kbdev->pm_domain_devs[i], true);
+			kbdev->pm_domain_devs[i] = NULL;
+		}
+	}
 }
 
 static int kbase_pm_runtime_callback_init(struct kbase_device *kbdev)
